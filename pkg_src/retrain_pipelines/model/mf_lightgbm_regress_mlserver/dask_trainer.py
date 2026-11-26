@@ -166,4 +166,7 @@ def dask_regressor_fit(
 
     logger.debug("distributed best_score_ : " + f"{lgb_reg.best_score_['Validation']['rmse']}")
 
-    return lgb_reg.to_local(), lgb_reg.evals_result_, workers_history
+    try:
+        return lgb_reg.to_local(), lgb_reg.evals_result_, workers_history
+    finally:
+        _dask_distrib_client.close(timeout=10)
