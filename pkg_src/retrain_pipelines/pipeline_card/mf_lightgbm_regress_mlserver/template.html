@@ -320,12 +320,12 @@
                 document.querySelectorAll('[data-toggle="collapse"]').forEach(button => {
                     button.addEventListener('click', function(e) {
                         e.preventDefault();
-                        
+
                         const targetId = this.getAttribute('data-target') || this.getAttribute('href');
                         const target = document.querySelector(targetId);
-                        
+
                         if (!target) return;
-                        
+
                         const parentId = target.getAttribute('data-parent');
                         const isShown = target.classList.contains('show');
                         
@@ -342,7 +342,7 @@
                                 }
                             });
                         }
-                        
+
                         // Toggle current
                         if (isShown) {
                             hide(target);
@@ -353,23 +353,23 @@
                         }
                     });
                 });
-                
+
                 function show(element) {
                     element.style.height = '0';
                     element.classList.remove('collapse');
                     element.classList.add('collapsing');
-                    
+
                     const height = element.scrollHeight;
                     const duration = Math.min(Math.max(height / 1000, 0.2), 0.6);
                     element.style.transition = `height ${duration}s ease`;
                     element.style.height = height + 'px';
-                    
+
                     setTimeout(() => {
                         element.classList.remove('collapsing');
                         element.classList.add('collapse', 'show');
                         element.style.height = '';
                         element.style.transition = '';
-                        
+
                         // Scroll if needed
                         const rect = element.getBoundingClientRect();
                         if (rect.bottom > window.innerHeight) {
@@ -378,19 +378,19 @@
                         }
                     }, duration * 1000);
                 }
-                
+
                 function hide(element) {
                     const height = element.scrollHeight;
                     const duration = Math.min(Math.max(height / 1000, 0.2), 0.6);
-                    
+
                     element.style.height = height + 'px';
                     element.offsetHeight;
-                    
+
                     element.classList.remove('collapse', 'show');
                     element.classList.add('collapsing');
                     element.style.transition = `height ${duration}s ease`;
                     element.style.height = '0';
-                    
+
                     setTimeout(() => {
                         element.classList.remove('collapsing');
                         element.classList.add('collapse');
