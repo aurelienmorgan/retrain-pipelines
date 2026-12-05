@@ -39,11 +39,15 @@ from retrain_pipelines.dag_engine.core import (
     UiCss,
 )
 
+from retrain_pipelines.dag_engine.core.core import DAG
+
 from retrain_pipelines.utils.file_utils import (
-    read_text_file,
-    write_text_file,
-    validate_path,
+    build_path,
+    file_exists,
     list_files,
+    read_text_file,
+    validate_path,
+    write_text_file,
 )
 from retrain_pipelines.utils.s3_utils import (
     is_s3_path,
@@ -68,7 +72,7 @@ def start() -> TaskPayload:
     logging.getLogger("retrain_pipelines").setLevel(logging.INFO)
 
     # inputs validation
-    assert os.path.exists(os.path.realpath(ctx.data_file_fullname))
+    assert file_exists(ctx.data_file_fullname)
     ctx.cv_folds = int(ctx.cv_folds)
     ctx.dask_partitions = int(ctx.dask_partitions)
     assert ctx.wandb_run_mode in ["disabled", "offline", "online"]
@@ -444,6 +448,7 @@ def best_cv_perfs_rank(cv_perf_dicts_list: dict):
     ctx.hp_perfs_list = [
         {k: v for k, v in d.items() if k != "rank"} for d in cv_perf_dicts_list
     ]
+    print(f"hp_perfs_list : {ctx.hp_perfs_list}")
 
     return best_cv_rank
 
@@ -457,6 +462,7 @@ def best_hp(payload: TaskPayload):
     and selects the best such set
     for training on the whole training-set next.
     """
+    print(f"hp_perfs_list : {ctx.hp_perfs_list}")
 
     best_cv_rank = payload["cross_validation_agg"]
     print(f"best_cv_rank : {best_cv_rank}")
@@ -507,15 +513,21 @@ def train_model(_, task_id: int):
                 # here we disable it
                 _save_requirements=False
             ),
-            # save training code as artifacts
-            save_code=True,
+            save_code=False,  # <= otherwize triggers race condition
+            #                      with below ``log_code`` in wandb>=0.25
+            #                      (looking for a git repo to sync from?)
         )
+        # save training code as artifacts
         # @see https://docs.wandb.ai/ref/python/run#log_code
         wandb_code_root = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
         print(f"wandb log code from : '{wandb_code_root}'")
         training_run.log_code(
             root=wandb_code_root,
-            include_fn=lambda path: (path.endswith(".py") or path.endswith(".html")),
+            include_fn=lambda path: (
+                path.endswith(".py")
+                or path.endswith(".html")
+                or path.endswith("requirements.txt")
+            ),
         )
         # retrieve WandB URL for this flow run
         # print("WandB UI url : " + wandb.Api().client.app_url)
@@ -748,7 +760,7 @@ def model_version_blessing(_):
     current_blessed_rmse = sys.maxsize
     # find latest blessed model version (from a previous flow-run)
     for execution in ExecutionsIterator(
-        exec_name=ctx.pipeline_name, success_only=True, page_size=10
+        pipeline_name=ctx.pipeline_name, success_only=True, page_size=10
     ):
         exec_blessing_tasks = execution.get_tasks_with_name('model_version_blessing')
         if len(exec_blessing_tasks) == 0:
@@ -1033,7 +1045,7 @@ def infra_validator(_):
 
 
 @task
-def pipeline_card(_, task_id: int):
+def pipeline_card(_):
     import datetime
 
     ###########################
@@ -1069,8 +1081,8 @@ def pipeline_card(_, task_id: int):
     ###########################
     dt = datetime.datetime.now(tz=datetime.timezone.utc)
     formatted_dt = dt.strftime("%A %b %d %Y %I:%M:%S %p %Z")
-    task_obj_python_cmd = f"sdk.Task({task_id})"
-    executions_count = ExecutionsIterator(exec_name=ctx.pipeline_name).length()
+    exec_obj_python_cmd = f"retrain_pipelines.get_execution_by_id({ctx.exec_id}).get_attrs()"
+    executions_count = ExecutionsIterator(pipeline_name=ctx.pipeline_name).length()
     params = {
         "template_dir": template_dir,
         "title": ctx.pipeline_name,
@@ -1104,7 +1116,7 @@ def pipeline_card(_, task_id: int):
         "pipeline_hp_grid_dict": ctx.pipeline_hp_grid,
         "cv_folds": ctx.cv_folds,
         "hp_perfs_list": ctx.hp_perfs_list,
-        "task_obj_python_cmd": task_obj_python_cmd,
+        "exec_obj_python_cmd": exec_obj_python_cmd,
         "dag_svg": dag_svg(execution_id=ctx.exec_id),
     }
     html = get_html(params)
@@ -1169,7 +1181,7 @@ def end(payload: TaskPayload):
 
 
 @dag(ui_css=UiCss(color="#087292", background="#FFC47A", border="#FFD700"))
-def retrain_pipeline():
+def _retrain_pipeline_impl():
     """
     Retraining pipeline with Dask-distributed hyperparameters tuning & cross validation. 1 target variable, regression model from tabular data.  LightGBM architexture. Model-version blessing. Inference pipeline served over MLServer.
     """
@@ -1199,7 +1211,7 @@ def retrain_pipeline():
         default={},
     )
     pipeline_hp_grid = DagParam(
-        description="LightGBM model hyperparameters domain",
+        description="LightGBM model hyperparameters-tuning grid-search domain",
         default={
             "boosting_type": ["gbdt"],
             "num_leaves": [20, 30],
@@ -1234,28 +1246,6 @@ def retrain_pipeline():
         + "Accepted are local directory path or s3 prefix.",
         default=default_preprocess_module_dir,
     )
-    # TODO  -  convert from class method to TBD
-    # @staticmethod
-    # def _get_default_preprocess_artifacts_path() -> str:
-    # return LightGbmHpCvWandbFlow.default_preprocess_module_dir
-    # @staticmethod
-    # def copy_default_preprocess_module(
-    # target_dir: str,
-    # exists_ok: bool = False
-    # ) -> None:
-    # os.makedirs(target_dir, exist_ok=True)
-    # if (
-    # not exists_ok and
-    # os.path.exists(os.path.join(target_dir, "preprocessing.py"))
-    # ):
-    # print("File already exists. Skipping copy.")
-    # else:
-    # filefullname = os.path.join(
-    # LightGbmHpCvWandbFlow._get_default_preprocess_artifacts_path(),
-    # "preprocessing.py"
-    # )
-    # shutil.copy(filefullname, target_dir)
-    # print(filefullname)
 
     default_pipeline_card_module_dir = os.path.dirname(
         importlib.util.find_spec(
@@ -1270,44 +1260,6 @@ def retrain_pipeline():
         + "Accepted are local directory path or s3 prefix.",
         default=default_pipeline_card_module_dir,
     )
-    # TODO  -  convert from class method to TBD
-    # def _get_default_pipeline_card_module_dir() -> str:
-    # return LightGbmHpCvWandbFlow.default_pipeline_card_module_dir
-    # @staticmethod
-    # def copy_default_pipeline_card_module(
-    # target_dir: str,
-    # exists_ok: bool = False
-    # ) -> None:
-    # os.makedirs(target_dir, exist_ok=True)
-    # if (
-    # not exists_ok and
-    # os.path.exists(os.path.join(target_dir, "pipeline_card.py"))
-    # ):
-    # print("File already exists. Skipping copy.")
-    # else:
-    # filefullname = os.path.join(
-    # LightGbmHpCvWandbFlow._get_default_pipeline_card_module_dir(),
-    # "pipeline_card.py"
-    # )
-    # shutil.copy(filefullname, target_dir)
-    # print(filefullname)
-    # @staticmethod
-    # def copy_default_pipeline_card_html_template(
-    # target_dir: str,
-    # exists_ok: bool = False
-    # ) -> None:
-    # os.makedirs(target_dir, exist_ok=True)
-    # if (
-    # not exists_ok and
-    # os.path.exists(os.path.join(target_dir, "template.html"))
-    # ):
-    # print("File already exists. Skipping copy.")
-    # else:
-    # filefullname = os.path.join(
-    # LightGbmHpCvWandbFlow._get_default_pipeline_card_module_dir(),
-    # "template.html")
-    # shutil.copy(filefullname, target_dir)
-    # print(filefullname)
 
     serving_artifacts_storage_location = DagParam(
         description="serving artifacts location "
@@ -1347,3 +1299,66 @@ def retrain_pipeline():
         >> load_test
         >> end
     )
+
+
+#################################################################################
+
+
+class _RetrainPipelineDAG(DAG):
+    """
+    Extends the DAG class to support custom methods on a singleton instance.
+    """
+    def __new__(cls, impl: DAG):
+        # Reassign the class of the provided DAG instance to our subclass.
+        # This prevents re-invoking Pydantic's complex __init__ logic.
+        impl.__class__ = cls
+        return impl
+
+    def __init__(self, impl: DAG):
+        # __init__ is automatically called after __new__ returns.
+        # We bypass super().__init__() to avoid the 'task_anchor' KeyError,
+        # as the instance is already fully initialized by the @dag decorator.
+        pass
+
+    def copy_default_preprocess_module(
+        self, target_dir: str, exists_ok: bool = False
+    ) -> None:
+        dest_file = build_path(target_dir, ("preprocessing.py",))
+        if not exists_ok and file_exists(dest_file):
+            print("File already exists. Skipping copy.")
+        else:
+            source_root = self.params["preprocess_artifacts_path"].default
+            content = read_text_file(source_root, ["preprocessing.py"])
+            dest_path = write_text_file(target_dir, ["preprocessing.py"], content=content)
+            print(dest_path if is_s3_path(dest_path) else os.path.realpath(dest_path))
+
+    def copy_default_pipeline_card_module(
+        self, target_dir: str, exists_ok: bool = False
+    ) -> None:
+        dest_file = build_path(target_dir, ("pipeline_card.py",))
+        if not exists_ok and file_exists(dest_file):
+            print("File already exists. Skipping copy.")
+        else:
+            source_root = self.params["pipeline_card_artifacts_path"].default
+            content = read_text_file(source_root, ["pipeline_card.py"])
+            dest_path = write_text_file(target_dir, ["pipeline_card.py"], content=content)
+            print(dest_path if is_s3_path(dest_path) else os.path.realpath(dest_path))
+
+    def copy_default_pipeline_card_html_template(
+        self, target_dir: str, exists_ok: bool = False
+    ) -> None:
+        dest_file = build_path(target_dir, ("template.html",))
+        if not exists_ok and file_exists(dest_file):
+            print("File already exists. Skipping copy.")
+        else:
+            source_root = self.params["pipeline_card_artifacts_path"].default
+            content = read_text_file(source_root, ["template.html"])
+            dest_path = write_text_file(target_dir, ["template.html"], content=content)
+            print(dest_path if is_s3_path(dest_path) else os.path.realpath(dest_path))
+
+
+# 1-line initialization taking the decorated DAG impl as a parameter.
+retrain_pipeline = _RetrainPipelineDAG(_retrain_pipeline_impl)
+
+
+#################################################################################

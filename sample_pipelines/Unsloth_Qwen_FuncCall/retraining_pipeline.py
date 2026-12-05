@@ -63,6 +63,8 @@ from retrain_pipelines.dag_engine.core import (
     UiCss,
 )
 
+from retrain_pipelines.dag_engine.core.core import DAG
+
 from retrain_pipelines.utils.file_utils import (
     build_path,
     list_files,
@@ -299,7 +301,7 @@ def start() -> TaskPayload:
 
 
 @task
-def eda(_) -> None:
+def eda() -> None:
     """
     exploratory data analysis.
     """
@@ -400,7 +402,7 @@ def eda(_) -> None:
 
 
 @task
-def augment_data(_) -> None:
+def augment_data() -> None:
     """
     Add 'negative' examples, where
     queries do not trigger any tool call.
@@ -474,7 +476,7 @@ def augment_data(_) -> None:
 
 
 @task
-def enrich_data(_) -> None:
+def enrich_data() -> None:
     """
     Further enrich our dataset with 'negative' records from
     another dataset (can be general-purpose text dataset)
@@ -535,7 +537,7 @@ def enrich_data(_) -> None:
 
 
 @task(ui_css=UiCss(background="#FF9900", color="#111827", border="#1F2937"))
-def dataset_to_hub(_) -> None:
+def dataset_to_hub() -> None:
     """
     Push to hub dataset version
     - continued pre-training dataset
@@ -689,6 +691,8 @@ def dataset_to_hub(_) -> None:
     )
     #############################
 
+    ctx.hf_enrich_dataset_dict = None  # <= remove from context
+
     dataset_commit_hash = push_dataset_version_to_hub(
         repo_id=ctx.dataset_repo_id,
         version_label=new_dataset_version_label,
@@ -714,7 +718,7 @@ def dataset_to_hub(_) -> None:
 
 
 @task
-def continued_pre_training(_) -> None:
+def continued_pre_training() -> None:
     """
     Gives the base model some additional intrinsic knowkledge
     through continued pre-training.
@@ -933,7 +937,7 @@ def continued_pre_training(_) -> None:
 
 
 @task
-def supervised_finetuning(_) -> None:
+def supervised_finetuning() -> None:
     """
     Trains the model on tool-calling
     task specialization.
@@ -1210,7 +1214,7 @@ def supervised_finetuning(_) -> None:
 
 
 @task
-def evaluate_model(_) -> None:
+def evaluate_model() -> None:
     """
     Batch inference on the SFT validation dataset.
     """
@@ -1353,7 +1357,7 @@ def evaluate_model(_) -> None:
 
 
 @task
-def model_version_blessing(_) -> None:
+def model_version_blessing() -> None:
     """
     Comparing newly-retrained model version
     against best-performing predecessor.
@@ -1404,7 +1408,7 @@ def model_version_blessing(_) -> None:
             # debatable but, as it may have failed after the "pipeline_card" task,
             # we chose to not filter on success
             for execution in ExecutionsIterator(
-                exec_name=ctx.pipeline_name, page_size=10
+                pipeline_name=ctx.pipeline_name, page_size=10
             ):
                 if str(execution.id) == current_blessed_exec_id:
                     # Has the execution seen task "pipeline_card" which
@@ -1482,7 +1486,7 @@ def model_version_blessing(_) -> None:
 
 
 @task(ui_css=UiCss(background="#FF9900", color="#111827", border="#1F2937"))
-def model_to_hub(_) -> None:
+def model_to_hub() -> None:
     """
     Push to hub model version, including
     readme with versioning info.
@@ -1580,7 +1584,7 @@ def model_to_hub(_) -> None:
 
 
 @task
-def infra_validator(_) -> None:
+def infra_validator() -> None:
     """
     If the trained model version is blessed,
     validate serving.
@@ -1864,7 +1868,7 @@ def infra_validator(_) -> None:
 
 
 @task
-def pipeline_card(_, task_id: int) -> None:
+def pipeline_card(task_id: int) -> None:
     #############################
     #   case of user-provided   #
     # documentation artifact(s) #
@@ -1903,7 +1907,7 @@ def pipeline_card(_, task_id: int) -> None:
     dt = datetime.now(tz=timezone.utc)
     formatted_dt = dt.strftime("%A %b %d %Y %I:%M:%S %p %Z")
     task_obj_python_cmd = f"sdk.Task({task_id})"
-    executions_count = ExecutionsIterator(exec_name=ctx.pipeline_name).length()
+    executions_count = ExecutionsIterator(pipeline_name=ctx.pipeline_name).length()
 
     params = {
         "template_dir": template_dir,
@@ -1964,6 +1968,8 @@ def pipeline_card(_, task_id: int) -> None:
     }
     html = get_html(params)
 
+    ctx.hf_dataset_dict = None  # <= remove from context
+
     filename = write_text_file(
         Config.get_artifacts_store_root(),
         [ctx.pipeline_name, str(ctx.exec_id), "pipeline_card.html"],
@@ -1980,7 +1986,7 @@ def pipeline_card(_, task_id: int) -> None:
 
 
 @task(ui_css=UiCss(background="#FF9900", color="#111827", border="#1F2937"))
-def pipeline_to_hub(_) -> None:
+def pipeline_to_hub() -> None:
     """
     publish versioned source-code and pipeline-card
     for ths run on the Hugging Face Hub.
@@ -2070,7 +2076,7 @@ def pipeline_to_hub(_) -> None:
 
 
 @task
-def deploy(_):
+def deploy():
     """
     placeholder for the serving SDK "deploy" call
     (on the target production platform).
@@ -2085,7 +2091,7 @@ def deploy(_):
 
 
 @task
-def load_test(_):
+def load_test():
     """
     placeholder
     """
@@ -2097,7 +2103,7 @@ def load_test(_):
 
 
 @task
-def end(_):
+def end():
     pass
 
 
@@ -2105,7 +2111,7 @@ def end(_):
 
 
 @dag(ui_css=UiCss(color="#FFDD00", background="#7AD4FF", border="#C28E00"))
-def retrain_pipeline():
+def _retrain_pipeline_impl():
     """
     Retraining pipeline with SFT & CPT. Small LLM with pluggable adapter specialized in tool-calling from intrinsic knowledge bank of tools and not from extended context. Model-version blessing. Serving via a custom LitServe toy-server.
     """
@@ -2199,12 +2205,12 @@ def retrain_pipeline():
     )
 
     cpt_training_args = DagParam(
-        description="dict with `TrainingArguments` params " + "for the CPT job.",
+        description="dict with `TrainingArguments` params for the CPT job.",
         default={"warmup_ratio": 0.1, "num_train_epochs": 1},
     )
 
     sft_training_args = DagParam(
-        description="dict with `TrainingArguments` params " + "for the SFT job.",
+        description="dict with `TrainingArguments` params for the SFT job.",
         default={"warmup_ratio": 0.1, "num_train_epochs": 1},
     )
 
@@ -2218,7 +2224,7 @@ def retrain_pipeline():
 
     default_pipeline_card_module_dir = os.path.dirname(
         importlib.util.find_spec(
-            "retrain_pipelines.pipeline_card." + f"{RETRAIN_PIPELINE_TYPE}"
+            f"retrain_pipelines.pipeline_card.{RETRAIN_PIPELINE_TYPE}"
         ).origin
     )
     pipeline_card_artifacts_path = DagParam(
@@ -2233,119 +2239,6 @@ def retrain_pipeline():
         + "if different from default.",
         default=default_pipeline_card_module_dir,
     )
-    # TODO  -  convert from class method to TBD
-    # @staticmethod
-    # def copy_default_dataset_readme_module(
-    # target_dir: str,
-    # exists_ok: bool = False
-    # ) -> None:
-    # os.makedirs(target_dir, exist_ok=True)
-    # if (
-    # not exists_ok and
-    # os.path.exists(os.path.join(target_dir, "dataset_readme.py"))
-    # ):
-    # print("File already exists. Skipping copy.")
-    # else:
-    # filefullname = os.path.join(
-    # default_pipeline_card_module_dir,
-    # "dataset_readme.py"
-    # )
-    # shutil.copy(filefullname, target_dir)
-    # print(filefullname)
-    # TODO  -  convert from class method to TBD
-    # @staticmethod
-    # def copy_default_dataset_readme_template(
-    # target_dir: str,
-    # exists_ok: bool = False
-    # ) -> None:
-    # os.makedirs(target_dir, exist_ok=True)
-    # if (
-    # not exists_ok and
-    # os.path.exists(os.path.join(target_dir,
-    # "dataset_readme_template.md"))
-    # ):
-    # print("File already exists. Skipping copy.")
-    # else:
-    # filefullname = os.path.join(
-    # default_pipeline_card_module_dir,
-    # "dataset_readme_template.md")
-    # shutil.copy(filefullname, target_dir)
-    # print(filefullname)
-    # TODO  -  convert from class method to TBD
-    # @staticmethod
-    # def copy_default_model_readme_module(
-    # target_dir: str,
-    # exists_ok: bool = False
-    # ) -> None:
-    # os.makedirs(target_dir, exist_ok=True)
-    # if (
-    # not exists_ok and
-    # os.path.exists(os.path.join(target_dir, "model_readme.py"))
-    # ):
-    # print("File already exists. Skipping copy.")
-    # else:
-    # filefullname = os.path.join(
-    # default_pipeline_card_module_dir,
-    # "model_readme.py"
-    # )
-    # shutil.copy(filefullname, target_dir)
-    # print(filefullname)
-    # TODO  -  convert from class method to TBD
-    # @staticmethod
-    # def copy_default_model_readme_template(
-    # target_dir: str,
-    # exists_ok: bool = False
-    # ) -> None:
-    # os.makedirs(target_dir, exist_ok=True)
-    # if (
-    # not exists_ok and
-    # os.path.exists(os.path.join(target_dir,
-    # "model_readme_template.md"))
-    # ):
-    # print("File already exists. Skipping copy.")
-    # else:
-    # filefullname = os.path.join(
-    # default_pipeline_card_module_dir,
-    # "model_readme_template.md")
-    # shutil.copy(filefullname, target_dir)
-    # print(filefullname)
-    # TODO  -  convert from class method to TBD
-    # @staticmethod
-    # def copy_default_pipeline_card_module(
-    # target_dir: str,
-    # exists_ok: bool = False
-    # ) -> None:
-    # os.makedirs(target_dir, exist_ok=True)
-    # if (
-    # not exists_ok and
-    # os.path.exists(os.path.join(target_dir, "pipeline_card.py"))
-    # ):
-    # print("File already exists. Skipping copy.")
-    # else:
-    # filefullname = os.path.join(
-    # default_pipeline_card_module_dir,
-    # "pipeline_card.py"
-    # )
-    # shutil.copy(filefullname, target_dir)
-    # print(filefullname)
-    # TODO  -  convert from class method to TBD
-    # @staticmethod
-    # def copy_default_pipeline_card_html_template(
-    # target_dir: str,
-    # exists_ok: bool = False
-    # ) -> None:
-    # os.makedirs(target_dir, exist_ok=True)
-    # if (
-    # not exists_ok and
-    # os.path.exists(os.path.join(target_dir, "template.html"))
-    # ):
-    # print("File already exists. Skipping copy.")
-    # else:
-    # filefullname = os.path.join(
-    # default_pipeline_card_module_dir,
-    # "template.html")
-    # shutil.copy(filefullname, target_dir)
-    # print(filefullname)
 
     serving_artifacts_storage_location = DagParam(
         description="serving artifacts location "
@@ -2385,3 +2278,111 @@ def retrain_pipeline():
         >> load_test
         >> end
     )
+
+
+#################################################################################
+
+
+class _RetrainPipelineDAG(DAG):
+    """
+    Extends the DAG class to support custom methods on a singleton instance.
+    """
+    def __new__(cls, impl: DAG):
+        # Reassign the class of the provided DAG instance to our subclass.
+        # This prevents re-invoking Pydantic's complex __init__ logic.
+        impl.__class__ = cls
+        return impl
+
+    def __init__(self, impl: DAG):
+        # __init__ is automatically called after __new__ returns.
+        # We bypass super().__init__() to avoid the 'task_anchor' KeyError,
+        # as the instance is already fully initialized by the @dag decorator.
+        pass
+
+    def _copy_default_pipeline_card_file(
+        self,
+        target_dir: str,
+        filename: str,
+        exists_ok: bool = False,
+    ) -> None:
+        dest_file = build_path(target_dir, ("preprocessing.py",))
+        if not exists_ok and file_exists(dest_file):
+            print("File already exists. Skipping copy.")
+        else:
+            source_root = self.params["pipeline_card_artifacts_path"].default
+            content = read_text_file(source_root, [filename])
+            dest_path = write_text_file(target_dir, [filename], content=content)
+            print(dest_path if is_s3_path(dest_path) else os.path.realpath(dest_path))
+
+    def copy_default_dataset_readme_module(
+        self,
+        target_dir: str,
+        exists_ok: bool = False,
+    ) -> None:
+        self._copy_default_pipeline_card_file(
+            target_dir=target_dir,
+            filename="dataset_readme.py",
+            exists_ok=exists_ok,
+        )
+
+    def copy_default_dataset_readme_template(
+        self,
+        target_dir: str,
+        exists_ok: bool = False,
+    ) -> None:
+        self._copy_default_pipeline_card_file(
+            target_dir=target_dir,
+            filename="dataset_readme_template.md",
+            exists_ok=exists_ok,
+        )
+
+    def copy_default_model_readme_module(
+        self,
+        target_dir: str,
+        exists_ok: bool = False,
+    ) -> None:
+        self._copy_default_pipeline_card_file(
+            target_dir=target_dir,
+            filename="model_readme.py",
+            exists_ok=exists_ok,
+        )
+
+    def copy_default_model_readme_template(
+        self,
+        target_dir: str,
+        exists_ok: bool = False,
+    ) -> None:
+        self._copy_default_pipeline_card_file(
+            target_dir=target_dir,
+            filename="model_readme_template.md",
+            exists_ok=exists_ok,
+        )
+
+    def copy_default_pipeline_card_module(
+        self,
+        target_dir: str,
+        exists_ok: bool = False,
+    ) -> None:
+        self._copy_default_pipeline_card_file(
+            target_dir=target_dir,
+            filename="pipeline_card.py",
+            exists_ok=exists_ok,
+        )
+
+    def copy_default_pipeline_card_html_template(
+        self,
+        target_dir: str,
+        exists_ok: bool = False,
+    ) -> None:
+        self._copy_default_pipeline_card_file(
+            target_dir=target_dir,
+            filename="template.html",
+            exists_ok=exists_ok,
+        )
+
+
+# 1-line initialization taking the decorated DAG impl as a parameter.
+retrain_pipeline = _RetrainPipelineDAG(_retrain_pipeline_impl)
+
+
+#################################################################################
