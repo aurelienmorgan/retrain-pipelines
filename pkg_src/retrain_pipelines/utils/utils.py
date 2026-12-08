@@ -3,10 +3,14 @@ import itertools
 import json
 import logging
 import os
+import platform
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import types
+import webbrowser
 from collections.abc import Callable
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -21,7 +25,12 @@ from PIL.ImageFont import FreeTypeFont
 from PIL.ImageFont import ImageFont as PILImageFont
 
 from retrain_pipelines.utils.file_utils import read_text_file, write_text_file
-from retrain_pipelines.utils.s3_utils import is_s3_path
+from retrain_pipelines.utils.s3_utils import is_s3_path, parse_s3_uri
+from retrain_pipelines.utils.wsl_utils import (
+    is_windows_path,
+    is_wsl,
+    windows_to_wsl_path,
+)
 
 # conditional import of the "torch" package
 # required for some callables in hp_dict
@@ -55,7 +64,7 @@ def hex_to_rgba(
 ) -> str:
     hex_color = hex_color.lstrip("#")
     if len(hex_color) == 3:
-        # Convert shorthand hex to full form, e.g., "2a7" → "22aa77"
+        # Convert shorthand hex to full form, e.g., "2a7" => "22aa77"
         hex_color = "".join([c * 2 for c in hex_color])
     r, g, b = [int(hex_color[i : i + 2], 16) for i in (0, 2, 4)]
     return f"rgba({r},{g},{b},{alpha})"
@@ -675,3 +684,157 @@ def as_env_var(env_var_value: Any, env_var_name: str, env: _Environ = os.environ
         )
     else:
         env[env_var_name] = env_var_value
+
+
+# WebBrowser OPEN on TTY #########################################################################
+
+
+class NoDesktopEnvException(Exception):
+    """Exception raised when no desktop environment (GUI) is detected."""
+
+    pass
+
+
+def assert_linux_is_desktop_environment() -> None:
+    """Assert whether or not the host OS has a GUI.
+
+    Raises
+    ------
+        NoDesktopEnvException: If no desktop environment variables are found.
+    """
+    # Check common environment variables related to Linux DE presence
+    de_vars = ["XDG_SESSION_TYPE", "DESKTOP_SESSION", "DISPLAY"]
+
+    for var in de_vars:
+        if os.getenv(var):
+            # If any variable is found, we have a desktop environment
+            return
+
+    # If the loop completes without returning, no DE was found
+    raise NoDesktopEnvException("No desktop environment detected. This operation requires a GUI.")
+
+
+def webbrowser_open(file_fullnames: list, verbose: bool = False) -> bool:
+    """Open local file in OS default web-browser.
+
+    Supports MacOS, native Linux and WSL.
+
+    Parameters
+    ----------
+    file_fullnames : list[str]
+        path to the file(s), the last of which will actually be opened.
+    verbose : bool
+        whether or not local tmp file path shall be logged.
+
+    Returns
+    -------
+    bool
+        success/failure
+
+    Raises
+    ------
+        NoDesktopEnvException: If on Linux with no desktop environment.
+        ValueError: If on WSL and Windows %TEMP% is not accessible.
+
+    Notes
+    -----
+    - Opens the last entry of the provided list of file_fullnames.
+    For prior entries, it copies them to the same root directory
+    (for offline hyperlinking ease).
+    - Assumes all files are reachable on the calling machine at this point
+    (shall have been ensured, e.g. when call on paths retrieved by
+    ``_pipeline_card_paths``).
+    """
+    system = platform.system()
+    on_wsl = system == "Linux" and is_wsl()
+
+    if system == "Linux" and not on_wsl:
+        # Linux, no desktop, raises on failure ;
+        # headless native Linux (server distro, for instance)
+        assert_linux_is_desktop_environment()
+
+    if on_wsl:
+        # WSL
+        import ntpath
+
+        win_tmp_dir = subprocess.check_output("cmd.exe /c echo %TEMP%", shell=True).decode().strip()
+        wsl_tmp_dir = windows_to_wsl_path(win_tmp_dir)
+        if not os.path.isdir(wsl_tmp_dir):
+            raise ValueError(
+                f"Windows %TEMP% ('{win_tmp_dir}') is not accessible via WSL. "
+                "Ensure the target drive is mounted "
+                "(e.g., verify '[automount] enabled=true' in /etc/wsl.conf)."
+            )
+        tmp_dir = win_tmp_dir
+        path_module: types.ModuleType = ntpath
+    else:
+        # MacOS or native Linux
+        tmp_dir = tempfile.gettempdir()
+        path_module = os.path
+
+    # pipeline_card
+    tmp_file_basename = (
+        f"{path_module.splitext(path_module.basename(file_fullnames[-1]))[0]}"
+        f"__{path_module.basename(path_module.dirname(file_fullnames[-1]))}"
+        f"{path_module.splitext(path_module.basename(file_fullnames[-1]))[1]}"
+    )
+    tmp_file_path = path_module.join(tmp_dir, tmp_file_basename)
+
+    if on_wsl:
+        target_local_path = windows_to_wsl_path(tmp_file_path)
+    else:
+        target_local_path = tmp_file_path
+
+    src = file_fullnames[-1]
+    if is_s3_path(src):
+        import boto3
+
+        bucket, key = parse_s3_uri(src)
+        if key.endswith("/"):
+            key = key.rstrip("/")
+        boto3.client("s3").download_file(bucket, key, target_local_path)
+    else:
+        src_local = windows_to_wsl_path(src) if on_wsl and is_windows_path(src) else src
+        shutil.copy2(src_local, target_local_path)
+
+    if verbose:
+        logger.info(target_local_path)
+
+    # potential "prior_blessed" pipeline_card(s)
+    for i, prior_file in enumerate(file_fullnames[:-1]):
+        _tmp_file_basename = ("_" * (i + 1)) + tmp_file_basename
+        _tmp_file_path = path_module.join(tmp_dir, _tmp_file_basename)
+
+        if on_wsl:
+            _target_local_path = windows_to_wsl_path(_tmp_file_path)
+        else:
+            _target_local_path = _tmp_file_path
+
+        if is_s3_path(prior_file):
+            import boto3
+
+            _bucket, _key = parse_s3_uri(prior_file)
+            if _key.endswith("/"):
+                _key = _key.rstrip("/")
+            boto3.client("s3").download_file(_bucket, _key, _target_local_path)
+        else:
+            _src_local = (
+                windows_to_wsl_path(prior_file)
+                if on_wsl and is_windows_path(prior_file)
+                else prior_file
+            )
+            shutil.copy2(_src_local, _target_local_path)
+
+        if verbose:
+            logger.info(_target_local_path)
+
+    # actual webbrowser open
+    if on_wsl:
+        _ = webbrowser.open(f"file:///{tmp_file_path}", new=2)
+    else:
+        _ = webbrowser.open(f"file://{tmp_file_path}", new=2)
+
+    return True
+
+
+###################################################################################################

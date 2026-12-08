@@ -191,7 +191,7 @@ omit = [
 [project.scripts]
 retrain_pipelines_legacy = "retrain_pipelines.legacy_launcher:cli_utility"
 retrain_pipelines = "retrain_pipelines.launcher:cli_utility"
-webconsole_start = "retrain_pipelines.dag_engine.web_console.main:webconsole_start"
+webconsole_start = "retrain_pipelines.dag_engine.web_console.main:webconsole_start_cli"
 webconsole_shutdown = "retrain_pipelines.dag_engine.web_console.main:webconsole_shutdown_cli"
 
 [project.urls]

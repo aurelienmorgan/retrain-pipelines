@@ -15,8 +15,11 @@ so it is available in os.environ before the result file is deserialized
 (retrain-pipelines uses it to route module imports at load time).
 """
 
+import argparse
+import ast
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +30,8 @@ from collections.abc import Callable
 from typing import Any
 
 import cloudpickle
+
+from retrain_pipelines.__version__ import __version__
 
 _dag_render_cell_hash = None
 
@@ -172,7 +177,6 @@ def launch(
     """Launch a pipeline execution."""
     params = params or {}
 
-    from retrain_pipelines.__version__ import __version__
     from retrain_pipelines.dag_engine.rp_logging import RichLoggingController
     from retrain_pipelines.utils import animate_wave
 
@@ -265,13 +269,48 @@ os.environ['RP_LAUNCHER_SUBPROCESS'] = '1'
 sys.path.insert(0, {repr(launch_dir)})
 import cloudpickle
 _orig_handle = logging.Logger.handle
-logging.Logger.handle = lambda self, record: \
-    None if self.name.startswith('retrain_pipelines') \
+logging.Logger.handle = lambda self, record: \\
+    None if self.name.startswith('retrain_pipelines') \\
     else _orig_handle(self, record)
 from {dag_module_name} import retrain_pipeline
 logging.Logger.handle = _orig_handle
 try:
     result = ('ok', retrain_pipeline.help())
+except Exception as e:
+    result = ('err', e)
+with open({repr(result_file)}, 'wb') as wf:
+    cloudpickle.dump(result, wf)
+os._exit(0)
+"""
+
+    return _run_helper(pipeline_fullpath, _helper_body)
+
+
+def dag_render_svg(pipeline_fullpath: str) -> str:
+    """
+    Generate the HTML rendering in a dedicated subprocess.
+
+    See ``dag_help`` for the Logger.handle patch rationale.
+    """
+    dag_module_name = os.path.splitext(os.path.basename(pipeline_fullpath))[0]
+    launch_dir = os.path.dirname(pipeline_fullpath)
+
+    def _helper_body(result_file):
+        return f"""
+import os, sys, logging
+os.environ['RP_LAUNCHER_SUBPROCESS'] = '1'
+sys.path.insert(0, {repr(launch_dir)})
+import cloudpickle
+_orig_handle = logging.Logger.handle
+logging.Logger.handle = lambda self, record: \\
+    None if self.name.startswith('retrain_pipelines') \\
+    else _orig_handle(self, record)
+from {dag_module_name} import retrain_pipeline
+logging.Logger.handle = _orig_handle
+try:
+    from retrain_pipelines.dag_engine.renderer import dag_svg
+    html_body_str = dag_svg(retrain_pipeline)
+    result = ('ok', html_body_str)
 except Exception as e:
     result = ('err', e)
 with open({repr(result_file)}, 'wb') as wf:
@@ -289,33 +328,7 @@ def dag_render(pipeline_fullpath: str) -> None:
     Generates the HTML rendering in a dedicated subprocess
       - (see dag_help for the Logger.handle patch rationale).
     """
-    dag_module_name = os.path.splitext(os.path.basename(pipeline_fullpath))[0]
-    launch_dir = os.path.dirname(pipeline_fullpath)
-
-    def _helper_body(result_file):
-        return f"""
-import os, sys, logging
-os.environ['RP_LAUNCHER_SUBPROCESS'] = '1'
-sys.path.insert(0, {repr(launch_dir)})
-import cloudpickle
-_orig_handle = logging.Logger.handle
-logging.Logger.handle = lambda self, record: \
-    None if self.name.startswith('retrain_pipelines') \
-    else _orig_handle(self, record)
-from {dag_module_name} import retrain_pipeline
-logging.Logger.handle = _orig_handle
-try:
-    from retrain_pipelines.dag_engine.renderer import dag_svg
-    html_body_str = dag_svg(retrain_pipeline)
-    result = ('ok', html_body_str)
-except Exception as e:
-    result = ('err', e)
-with open({repr(result_file)}, 'wb') as wf:
-    cloudpickle.dump(result, wf)
-os._exit(0)
-"""
-
-    html_body_str = _run_helper(pipeline_fullpath, _helper_body)
+    html_body_str = dag_render_svg(pipeline_fullpath)
 
     from IPython.display import HTML, display
 
@@ -348,6 +361,316 @@ os._exit(0)
     """
         )
     )
+
+
+def make_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="retrain_pipelines",
+        description=(
+            "Launch, inspect, or render a retrain-pipelines DAG.\n"
+            "\n"
+            "Usage (notebook):\n"
+            "  %retrain_pipelines pipeline.py start --exec-params {dict}\n"
+            "  %retrain_pipelines pipeline.py help\n"
+            "  %retrain_pipelines pipeline.py render\n"
+            "\n"
+            "Usage (CLI):\n"
+            "  retrain_pipelines pipeline.py start --exec-params {dict}\n"
+            "  retrain_pipelines pipeline.py help\n"
+            "  retrain_pipelines pipeline.py render\n"
+            "\n"
+            "Each action provides its own '--help' documentation.\n"
+            "For example:\n"
+            "  retrain_pipelines pipeline.py render --help\n"
+            "\n"
+            "The 'start' action returns the pipeline payload (final_result, context_dump).\n"
+            "The 'help' action prints the pipeline's DAG help string.\n"
+            "The 'render' action displays the DAG as an interactive SVG:\n"
+            "  - in a notebook: inline via IPython.display.HTML\n"
+            "  - in a CLI with TTY: opens the default web browser\n"
+            "  - in a CLI without TTY: returns the innerHtml of the DOM element\n"
+            "The 'restart' action re-executes from a task or task-group (not yet implemented)."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"retrain-pipelines {__version__}",
+    )
+    parser.add_argument(
+        "filefullname",
+        help="path to the python module holding the DAG declaration "
+        + "(in a notebook, can also be a variable name holding the path).",
+    )
+
+    subparsers = parser.add_subparsers(
+        dest="action",
+        required=True,
+        metavar="{start,restart,help,render}",
+    )
+
+    start_parser = subparsers.add_parser(
+        "start",
+        help="execute the pipeline and return the payload.",
+        description=(
+            "Execute the pipeline in a clean subprocess and return "
+            "the payload (final_result, context_dump).\n"
+            "\n"
+            "Usage (notebook):\n"
+            "  %retrain_pipelines pipeline.py start --exec-params {dict}\n"
+            "\n"
+            "Usage (CLI):\n"
+            '  retrain_pipelines pipeline.py start --exec-params \'{"key": "val"}\''
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    start_parser.add_argument(
+        "--exec-params",
+        dest="exec_params",
+        required=False,
+        help="execution parameters as a dict literal "
+        + '(e.g., --exec-params \'{"key": "val"}\'). '
+        + "In a notebook, can also be a variable name holding a dict.",
+    )
+    start_parser.add_argument(
+        "--exec-workers",
+        dest="exec_workers",
+        required=False,
+        help="execution workers configuration (not yet implemented).",
+    )
+    start_parser.add_argument(
+        "--console-quiet",
+        action="store_true",
+        default=False,
+        help="suppress task traces from the cell/console "
+        + "(default: traces go to cell/console, DB, and WebConsole).",
+    )
+
+    restart_parser = subparsers.add_parser(
+        "restart",
+        help="re-execute from a task or task-group (not yet implemented).",
+        description=(
+            "Re-execute the pipeline from a task or task-group.\n"
+            "\n"
+            "This action is not yet implemented."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    restart_parser.add_argument(
+        "restart_from",
+        help="task name (or task-group name) from which "
+        + "last execution shall be re-initiated. "
+        + "Required when action is 'restart'.",
+    )
+
+    subparsers.add_parser(
+        "help",
+        help="print the pipeline's DAG help string.",
+        description=(
+            "Print the pipeline's DAG help string.\n"
+            "\n"
+            "Usage (notebook):\n"
+            "  %retrain_pipelines pipeline.py help\n"
+            "\n"
+            "Usage (CLI):\n"
+            "  retrain_pipelines pipeline.py help"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+    subparsers.add_parser(
+        "render",
+        help="display the DAG as an interactive SVG.",
+        description=(
+            "Display the DAG as an interactive SVG.\n"
+            "\n"
+            "Behavior by environment:\n"
+            "  - in a notebook: inline via IPython.display.HTML\n"
+            "  - in a CLI with TTY: opens the default web browser\n"
+            "    on the rendered retraining pipeline\n"
+            "  - in a CLI without TTY: returns the innerHtml\n"
+            "    of the DOM element\n"
+            "\n"
+            "Usage (notebook):\n"
+            "  %retrain_pipelines pipeline.py render\n"
+            "\n"
+            "Usage (CLI):\n"
+            "  retrain_pipelines pipeline.py render"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+    return parser
+
+
+def validate_path(path: str) -> str | None:
+    """Resolve to an absolute real path and verify the file exists.
+
+    Returns the resolved path on success, prints to stderr and returns
+    None on failure.
+    """
+    path = os.path.realpath(path)
+    if not os.path.exists(path):
+        print(f"Pipeline file not found: {path}", file=sys.stderr, flush=True)
+        return None
+    return path
+
+
+def _fix_stripped_quotes(s: str) -> str:
+    """Re-add double quotes around bare words stripped by the shell."""
+    s = re.sub(r"([{,]\s*)([a-zA-Z_]\w*)\s*:", r'\1"\2":', s)
+
+    def _quote_val(m):
+        val = m.group(1)
+        try:
+            float(val)
+            return m.group(0)
+        except ValueError:
+            return f': "{val}"'
+
+    s = re.sub(r":\s*([a-zA-Z_.][\w./-]*)", _quote_val, s)
+
+    def _quote_list_elem(m):
+        prefix, val = m.group(1), m.group(2)
+        try:
+            float(val)
+            return f"{prefix}{val}"
+        except ValueError:
+            return f'{prefix}"{val}"'
+
+    s = re.sub(r"([,\[]\s*)([a-zA-Z_.][\w./-]*)", _quote_list_elem, s)
+    return s
+
+
+def resolve_dict(raw: str, ns: dict | None = None) -> dict:
+    """Variable name or inline dict literal => dict."""
+    _label = "%retrain_pipelines" if ns is not None else "retrain_pipelines"
+    try:
+        if ns is not None:
+            value = eval(raw, ns)  # noqa: S307
+        else:
+            value = ast.literal_eval(raw)
+    except Exception as e:
+        if ns is None:
+            try:
+                value = ast.literal_eval(_fix_stripped_quotes(raw))
+            except Exception:
+                raise ValueError(f"{_label}: could not evaluate {raw!r}") from e
+        else:
+            raise ValueError(f"{_label}: could not evaluate {raw!r}") from e
+    if not isinstance(value, dict):
+        raise TypeError(f"{_label}: expected a dict, got {type(value).__name__}")
+    return value
+
+
+def run_action(args, ns: dict | None = None, filefullname: str | None = None) -> Any:
+    """Dispatch parsed args to the matching launcher operation."""
+    _label = "%retrain_pipelines" if ns is not None else "retrain_pipelines"
+
+    if args.action == "restart":
+        if getattr(args, "restart_from", None) is None:
+            print(
+                f"{_label}: 'restart' must be followed"
+                + " by a task name (or task-group name) argument.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return
+
+        raise NotImplementedError(
+            f"the {args.action} action is not supported yet in retrain-pipelines v{__version__}"
+        )
+
+    if filefullname is None and ns is None:
+        filefullname = validate_path(args.filefullname)
+    if filefullname is None:
+        return
+
+    if args.action == "help":
+        result = dag_help(filefullname)
+        if result:
+            print(result)
+        return
+
+    if args.action == "render":
+        if ns is not None:
+            dag_render(filefullname)
+        else:
+            html_body_str = dag_render_svg(filefullname)
+            html_doc = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lobster&amp;display=swap">
+</head>
+<body style="margin: 0; padding: 20px;">
+    <div style="
+        background: rgba(128, 0, 128, 0.8);
+        border: 4px solid #800080;
+        border-radius: 8px;
+        position: relative;
+    ">
+        {html_body_str}
+        <div style="
+            position: absolute;
+            bottom: 10px;
+            right: 10px;
+            color: #800080;
+            font-family: 'Lobster';
+            font-weight: bold;
+            font-size: 18px;
+            text-shadow: 1px 1px 2px rgba(255,255,255,0.8);
+        ">
+            retrain-pipelines
+        </div>
+    </div>
+</body>
+</html>"""
+            if sys.stdout.isatty():
+                from retrain_pipelines.utils.utils import webbrowser_open
+
+                tmp_file = tempfile.NamedTemporaryFile(suffix=".html", delete=False, mode="w")
+                tmp_file.write(html_doc)
+                tmp_file.close()
+
+                webbrowser_open([tmp_file.name])
+            else:
+                return html_doc
+        return
+
+    # restart_from = args.restart_from  # TODO
+    exec_params = (
+        resolve_dict(args.exec_params, ns)
+        if getattr(args, "exec_params", None) is not None
+        else None
+    )
+    # exec_workers = (                  # TODO
+    # resolve_dict(args.exec_workers, ns) if args.exec_workers is not None else None
+    # )
+
+    return launch(
+        filefullname, params=exec_params, console_quiet=getattr(args, "console_quiet", False)
+    )
+
+
+def cli_utility() -> None:
+    os.environ["RP_CLI_UTILITY_LAUNCHED"] = "True"
+    argv = sys.argv[1:]
+    for flag in ("--exec-params", "--exec-workers"):
+        if flag in argv:
+            idx = argv.index(flag)
+            parts = []
+            i = idx + 1
+            while i < len(argv) and not argv[i].startswith("--"):
+                parts.append(argv[i])
+                i += 1
+            if len(parts) > 1:
+                joined = " ".join(parts)
+                argv = argv[: idx + 1] + [joined] + argv[i:]
+    args = make_parser().parse_args(argv)
+    return run_action(args, ns=None)
 
 
 if __name__ == "__main__":

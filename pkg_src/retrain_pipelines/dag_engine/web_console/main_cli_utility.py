@@ -91,7 +91,9 @@ import socket
 import sys
 import threading
 import time
+import traceback
 
+from ...utils.s3_utils import S3TextStream, is_s3_path
 from ..config import Config
 
 
@@ -103,6 +105,15 @@ def _pid_file():
         except OSError:
             pass
     return f"/tmp/webconsole_{os.getppid()}.pid"
+
+
+def _daemon_log_target(port):
+    """Daemon stdout/stderr target (local path or S3 URI).
+
+    Sits alongside ``server.log`` and ``access.log`` under the existing
+    web-server logs root.
+    """
+    return f"{Config.get_web_server_logs_root()}daemon_{port}.log"
 
 
 def _daemonize(port):
@@ -148,15 +159,25 @@ def _daemonize(port):
 
     threading.Thread(target=_watch_parent, daemon=True).start()
 
+    # stdin to /dev/null ; stdout/stderr to the daemon log (local file or S3).
+    log_target = _daemon_log_target(port)
+    print(log_target)
     sys.stdout.flush()
     sys.stderr.flush()
+    daemon_log = (
+        S3TextStream(log_target) if is_s3_path(log_target) else open(log_target, "a", buffering=1)
+    )
     with open(os.devnull) as f:
         os.dup2(f.fileno(), sys.stdin.fileno())
-    with open(os.devnull, "a+") as f:
-        os.dup2(f.fileno(), sys.stdout.fileno())
-        os.dup2(f.fileno(), sys.stderr.fileno())
+    sys.stdout = daemon_log
+    sys.stderr = daemon_log
 
-    _main.webconsole_start(port=port)
+    try:
+        _main.webconsole_start(port=port)
+    except Exception:
+        traceback.print_exc()
+        daemon_log.flush()
+        os._exit(1)
 
     try:
         while True:
@@ -168,7 +189,13 @@ def _daemonize(port):
 def webconsole_start_cli():
     import argparse
 
-    parser = argparse.ArgumentParser(prog="webconsole_start")
+    parser = argparse.ArgumentParser(
+        prog="webconsole_start",
+        description="Start the retrain-pipelines WebConsole server. "
+        "Daemonizes by default ; the server runs in the background until "
+        "the terminal is closed or webconsole_shutdown is called. "
+        "Use --foreground to run in the foreground.",
+    )
     parser.add_argument("-p", "--port", type=int, default=None)
     parser.add_argument(
         "-f",
@@ -219,11 +246,19 @@ def webconsole_start_cli():
             _main.webconsole_shutdown()
     else:
         print(f"\N{WHITE HEAVY CHECK MARK} WebConsole successfully started on port {port}.")
+        print(f"   daemon logs: {_daemon_log_target(port)}")
         _daemonize(port)
 
 
 def webconsole_shutdown_cli():
+    import argparse
     import signal
+
+    parser = argparse.ArgumentParser(
+        prog="webconsole_shutdown",
+        description="Shut down the WebConsole instance started from this terminal.",
+    )
+    parser.parse_args()
 
     pid_file = _pid_file()
 

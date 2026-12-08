@@ -110,5 +110,5 @@ def cli_utility():
     # print(f"args: {args}")
 
     env = os.environ.copy()
-    env["launched_from_cli"] = "True"
+    env["RP_CLI_UTILITY_LAUNCHED"] = "True"
     return retrain_pipelines_legacy(command_str=" ".join(args), env=env)

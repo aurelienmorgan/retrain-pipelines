@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 
 from IPython.display import HTML, display, update_display
@@ -10,6 +11,9 @@ MAJENTA_HEX = "#9a2bab"
 
 
 def _wave_cli(text: str, wave_length: int = 6, delay: float = 0.1, loops: int = 2):
+    if not sys.stdout.isatty():
+        return
+
     length = len(text)
     base_color = f"{GOLD_HEX} on black"
     wave_color = f"{MAJENTA_HEX} on black"
@@ -132,7 +136,7 @@ def animate_wave(text: str, wave_length: int = 6, delay: float = 0.1, loops: int
     """Animate wave effect for both CLI (rich) and Jupyter (HTML)."""
     from . import in_notebook
 
-    if not (os.getenv("launched_from_magic", None) or os.getenv("launched_from_cli", None)):
+    if not (os.getenv("launched_from_magic", None) or os.getenv("RP_CLI_UTILITY_LAUNCHED", None)):
         if in_notebook():
             _wave_notebook(text, wave_length, delay, loops)
         else:

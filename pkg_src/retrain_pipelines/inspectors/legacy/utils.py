@@ -11,7 +11,7 @@ from ...frameworks.local_metaflow import metaflow_config as _mf_config  # type: 
 from ...frameworks.local_metaflow.exception import (  # type: ignore[import-not-found]
     MetaflowNotFound,
 )
-from ..utils import _webbrowser_open
+from ..utils import webbrowser_open
 
 logger = logging.getLogger()
 
@@ -254,7 +254,7 @@ def browse_local_pipeline_card(
             print(local_pipeline_card_paths)
         if not local_pipeline_card_paths:
             return
-        if not _webbrowser_open(local_pipeline_card_paths, verbose=verbose):
+        if not webbrowser_open(local_pipeline_card_paths, verbose=verbose):
             print("Do you not want to call 'browse_pipeline_card' instead ?", file=sys.stderr)
 
 
