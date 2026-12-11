@@ -204,7 +204,10 @@ def _install_interrupt_handler():
 ################################################################
 
 
-def _topological_sort(tasks: list[TaskType]) -> list[TaskType | TaskGroup]:
+def _topological_sort(
+    tasks: list[TaskType],
+    phantom_tgs: set[TaskGroup] | None = None,
+) -> list[TaskType | TaskGroup]:
     """Topological sort of first-level elements of DAG.
 
     i.e. elements of task-groups are not referenced,
@@ -214,12 +217,18 @@ def _topological_sort(tasks: list[TaskType]) -> list[TaskType | TaskGroup]:
     ----------
     tasks : list[TaskType]
         roots of the DAG to be considered.
+    phantom_tgs : set[TaskGroup] | None
+        Phantom taskgroups not part of this DAG. Used to skip
+        phantom taskgroups when walking up the ``_task_group``
+        chain to find the outermost taskgroup for each task.
 
     Returns
     -------
     list[TaskType | TaskGroup]
         list of first level elements of the DAG.
     """
+    phantom_uuids = {tg.uuid for tg in (phantom_tgs or set())}
+
     in_degree: dict[TaskType | TaskGroup, int] = defaultdict(int)
     children_map: dict[TaskType | TaskGroup, list] = defaultdict(list)
     all_tasks: set = set()
@@ -252,14 +261,17 @@ def _topological_sort(tasks: list[TaskType]) -> list[TaskType | TaskGroup]:
     while queue:
         t = queue.popleft()
 
+        # Resolve the effective taskgroup, skipping phantom ones.
         group = t.task_group
+        while group is not None and group.uuid in phantom_uuids:
+            group = group.task_group
         if group is None:
             order.append(t)
         else:
-            # Walk up to the outermost TaskGroup so a group that
+            # Walk up to the outermost non-phantom TaskGroup so a group that
             # contains only nested TaskGroups (no direct TaskType)
             # is still emitted exactly once, in topological position.
-            while group.task_group is not None:
+            while group.task_group is not None and group.task_group.uuid not in phantom_uuids:
                 group = group.task_group
             if group not in seen_groups:
                 seen_groups.add(group)
@@ -856,7 +868,7 @@ def _execute(dag: DAG, params: dict[str, Any] | None = None) -> tuple[TaskPayloa
         logger.info(f"Execution ID: {exec_id}")
         logger.debug(f"Root tasks: {[t.name for t in dag.roots]}")
 
-        order = _topological_sort(dag.roots)
+        order = _topological_sort(dag.roots, dag._phantom_taskgroups)
         logger.debug(f"Topological order: {[e.name for e in order]}")
 
         results = TaskPayload({})

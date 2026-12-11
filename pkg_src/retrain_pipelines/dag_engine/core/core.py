@@ -48,6 +48,14 @@ from .trace_buffer import get_trace_buffer
 logger = logging.getLogger(__name__)
 
 
+# Registry of all TaskType instances declared in this kernel.
+# Used by the ``dag`` decorator to reset ``.parents`` / ``.children``
+# edges before each DAG construction, preventing cross-variant
+# edge contamination when module-level task objects are reused
+# across multiple DAG constructions in the same kernel.
+_all_tasktype_instances: set["TaskType"] = set()
+
+
 # ---- Core Task and Execution Infrastructure ----
 
 
@@ -161,6 +169,10 @@ class TaskType(BaseModel):
         self._log.info(f"[red on white]{self.name}{label}[/]")
         self._log.removeHandler(self._log.handlers[-1])
         self._log.setLevel(logging.NOTSET)
+
+        # Register this instance so the ``dag`` decorator can reset
+        # ``.parents`` / ``.children`` edges before each DAG construction.
+        _all_tasktype_instances.add(self)
 
         self.func = self._wrap_func(self.func)
         if self.merge_func is not None:
@@ -849,10 +861,18 @@ class DAG(BaseModel):
 
     params: dict[str, "DagParam"] = Field(default_factory=dict)
 
+    # Private attribute: phantom taskgroups detected during root-finding.
+    # Populated in ``__init__`` by ``_drop_unanchored_taskgroups``. Used by
+    # ``to_elements_lists`` to skip phantom taskgroups without mutating the
+    # shared ``TaskType._task_group`` attribute (which persists across DAG
+    # constructions in the same kernel and would poison later variants).
+    _phantom_taskgroups: set["TaskGroup"] = PrivateAttr(default_factory=set)
+
     def __init__(self, *args, **kwargs):
         task_anchor = kwargs.pop("task_anchor")
-        roots = DAG._find_root_tasks(task_anchor)
+        roots, phantom_tgs = DAG._find_root_tasks(task_anchor)
         super().__init__(*args, roots=roots, **kwargs)
+        self._phantom_taskgroups = phantom_tgs
 
     def init(self):
         """Initialize the DAG execution.
@@ -967,6 +987,8 @@ class DAG(BaseModel):
             {"uuid": 1, "name": "taskgroup A", "elements": [2, 3]}
         ]
         """
+        phantom_uuids = {tg.uuid for tg in self._phantom_taskgroups}
+
         visited = set()
         tasktypes_list = []
         queue = deque(self.roots)
@@ -983,6 +1005,11 @@ class DAG(BaseModel):
                     continue
                 visited.add(task.tasktype_uuid)
 
+                # Resolve the effective taskgroup, skipping phantom ones.
+                effective_tg = task.task_group
+                while effective_tg is not None and effective_tg.uuid in phantom_uuids:
+                    effective_tg = effective_tg.task_group
+
                 tasktypes_list.append({
                     "uuid": str(task.tasktype_uuid) if serializable else task.tasktype_uuid,
                     "name": task.name,
@@ -995,9 +1022,9 @@ class DAG(BaseModel):
                         else None
                     ),
                     "taskgroup_uuid": (
-                        str(task.task_group.uuid) if serializable else task.task_group.uuid
+                        str(effective_tg.uuid) if serializable else effective_tg.uuid
                     )
-                    if task.task_group
+                    if effective_tg
                     else None,
                     "children": [str(c.tasktype_uuid) for c in task.children],
                 })
@@ -1007,8 +1034,12 @@ class DAG(BaseModel):
                     # Walk up the taskgroup hierarchy to ensure all ancestor
                     # taskgroups are included, even those containing only
                     # nested taskgroups (no direct standalone tasks).
+                    # Skip phantom taskgroups (not part of this DAG).
                     current_tg = task.task_group
                     while current_tg is not None:
+                        if current_tg.uuid in phantom_uuids:
+                            current_tg = current_tg.task_group
+                            continue
                         if current_tg.uuid not in taskgroups_dict:
                             taskgroups_dict[current_tg.uuid] = {
                                 "uuid": str(current_tg.uuid) if serializable else current_tg.uuid,
@@ -1034,14 +1065,48 @@ class DAG(BaseModel):
         return tasktypes_list, list(taskgroups_dict.values())
 
     @staticmethod
-    def _find_root_tasks(task: TaskType | TaskGroup) -> list[TaskType]:
-        """Find all root tasks in the DAG starting from the given task.
+    def _find_root_tasks(
+        element: TaskType | TaskGroup,
+    ) -> tuple[list[TaskType], set["TaskGroup"]]:
+        """Find all root tasks in the DAG starting from the given element.
 
         Often the DAG head(s).
+
+        Note
+        ----
+        Phantom TaskGroups are TaskGroups that are declared in the
+        current python kernel, with tasks assigned to them. Those
+        TaskGroups are so-called "phantom" because they are NOT
+        referenced by the DAG, BUT at least one of their tasks is
+        referenced by the DAG (so the task's ``_task_group``
+        attribute points outside this DAG). The returned phantom
+        set lets callers (``to_elements_lists``,
+        ``_topological_sort``) skip phantom taskgroups without
+        mutating the shared ``_task_group`` attribute, which
+        persists across DAG constructions in the same kernel and
+        must not be poisoned.
+
+        Parameters
+        ----------
+        element : TaskType | TaskGroup
+            The anchor element from which to start the upward
+            traversal. Typically the task or taskgroup returned by
+            the dag-declaring function. When a TaskGroup is passed,
+            its elements' parents are traversed.
+
+        Returns
+        -------
+        tuple[list[TaskType], set[TaskGroup]]
+            A tuple of (root tasks, phantom taskgroups).
+            Root tasks are TaskType instances with no parents ;
+            the DAG entry points.
+            Phantom taskgroups are TaskGroup instances
+            referenced (via ``_task_group``) by tasks reachable
+            from the roots but not themselves part of this DAG.
         """
         # Handle case where DAG ends with a TaskGroup
         stack: list[TaskType | TaskGroup] = (
-            list(task.elements) if isinstance(task, TaskGroup) else [task]
+            list(element.elements) if isinstance(element, TaskGroup) else [element]
         )
 
         all_tasks: set[TaskType] = set()
@@ -1057,12 +1122,12 @@ class DAG(BaseModel):
                 all_tasks.add(current)
                 stack.extend(current.parents)
 
-        DAG._drop_unanchored_taskgroups(all_tasks)
+        phantom_tgs = DAG._drop_unanchored_taskgroups(all_tasks)
 
-        return [t for t in all_tasks if not t.parents]
+        return [t for t in all_tasks if not t.parents], phantom_tgs
 
     @staticmethod
-    def _drop_unanchored_taskgroups(all_tasks: set[TaskType]) -> None:
+    def _drop_unanchored_taskgroups(all_tasks: set[TaskType]) -> set["TaskGroup"]:
         """Drop any phantom taskgroup reference.
 
         ``TaskGroup.__init__`` runs ``elmt._task_group = self``
@@ -1074,6 +1139,12 @@ class DAG(BaseModel):
         the herein DAG that are not associated to the said
         herein DAG, we need cleaning its elements'
         taskgroup-related attributes.
+
+        Returns the set of phantom taskgroups. Does NOT mutate
+        ``TaskType._task_group`` (which is shared across DAG
+        constructions in the same kernel); the caller uses the
+        returned set to filter taskgroups in ``to_elements_lists``
+        and in ``_topological_sort`` (runtime).
 
         No-op if all taskgroups in the python kernel
         are linked to the herein DAG instance.
@@ -1104,18 +1175,8 @@ class DAG(BaseModel):
                 f"(i.e. [{', '.join(refs)}]) but is itself "
                 "not part of this DAG."
             )
-            # Clean the dropped TaskGroup's element identifiers so they
-            # don't collide with the herein DAG's own ``tasktypes`` /
-            # ``taskgroups`` rows at DB registration time.
 
-            def _clean(elmts, _tg=tg):
-                for elmt in elmts:
-                    if elmt._task_group is not None and elmt._task_group.uuid == _tg.uuid:
-                        elmt._task_group = None
-                        if isinstance(elmt, TaskGroup):
-                            _clean(elmt.elements)
-
-            _clean(tg.elements)
+        return dropped
 
     def help(self) -> str:
         """Generate help text for DAG parameters."""
@@ -1297,6 +1358,15 @@ def dag(func=None, *, ui_css=None):
 
     def decorator(f):
         params_dict = _get_dag_params(f)
+
+        # Reset ``.parents`` / ``.children`` on all TaskType instances
+        # declared in this kernel before the DAG's compose function runs.
+        # Module-level task objects persist across DAG constructions;
+        # without this reset, edges from prior variants contaminate the
+        # current DAG's BFS traversal and topological sort.
+        for t in _all_tasktype_instances:
+            t._parents.clear()
+            t._children.clear()
 
         task_anchor = f()
         pipeline = DAG(

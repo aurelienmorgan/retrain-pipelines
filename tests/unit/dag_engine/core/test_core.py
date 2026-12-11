@@ -1742,11 +1742,13 @@ class TestDagFindRootTasks:
         a = _real_task("A")
         b = _real_task("B")
         a >> b
-        assert DAG._find_root_tasks(b) == [a]
+        roots, _ = DAG._find_root_tasks(b)
+        assert roots == [a]
 
     def test_task_with_no_parents_is_its_own_root(self):
         a = _real_task("A")
-        assert DAG._find_root_tasks(a) == [a]
+        roots, _ = DAG._find_root_tasks(a)
+        assert roots == [a]
 
     def test_long_chain_finds_head(self):
         a = _real_task("A")
@@ -1754,7 +1756,8 @@ class TestDagFindRootTasks:
         c = _real_task("C")
         d = _real_task("D")
         a >> b >> c >> d
-        assert DAG._find_root_tasks(d) == [a]
+        roots, _ = DAG._find_root_tasks(d)
+        assert roots == [a]
 
     def test_multiple_roots(self):
         a = _real_task("A")
@@ -1762,7 +1765,7 @@ class TestDagFindRootTasks:
         c = _real_task("C")
         a >> c
         b >> c
-        roots = DAG._find_root_tasks(c)
+        roots, _ = DAG._find_root_tasks(c)
         assert set(roots) == {a, b}
 
     def test_task_group_anchor_traverses_elements(self):
@@ -1776,7 +1779,7 @@ class TestDagFindRootTasks:
         leaf = _real_task("Leaf")
         root >> leaf
         tg = TaskGroup("AnchorTG", leaf)
-        roots = DAG._find_root_tasks(tg)
+        roots, _ = DAG._find_root_tasks(tg)
         assert root in roots
 
     def test_task_group_mid_traversal_extends_parents(self):
@@ -1793,12 +1796,20 @@ class TestDagFindRootTasks:
         #            pop root_tg (TaskGroup) -> stack.extend(root_tg.parents=[])
         leaf = _real_task("rt_leaf_traverse")
         leaf._parents.append(root_tg)
-        roots = DAG._find_root_tasks(leaf)
+        roots, _ = DAG._find_root_tasks(leaf)
         # leaf has a parent so it is not a root; root_tg is never added to all_tasks.
         assert isinstance(roots, list)
 
-    def test_drop_unanchored_taskgroups_cleans_phantom_reference(self):
-        """Covers _drop_unanchored_taskgroups: phantom detection."""
+    def test_drop_unanchored_taskgroups_returns_phantom_set(self):
+        """Covers _drop_unanchored_taskgroups: phantom detection, no mutation.
+
+        ``_drop_unanchored_taskgroups`` returns the set of phantom
+        TaskGroups for the caller to filter on, and deliberately leaves
+        ``TaskType._task_group`` (and the chain of nested
+        ``TaskGroup._task_group``) untouched, because that attribute is
+        shared across DAG constructions in the same kernel and mutating
+        it here would poison later variants.
+        """
         # Anchor task reachable from the DAG entry point.
         anchor = _real_task("phantom_anchor")
 
@@ -1827,25 +1838,28 @@ class TestDagFindRootTasks:
 
         # _find_root_tasks walks anchor._task_group up to outer_tg, then
         # outer_tg._task_group up to phantom_tg, detects that phantom_tg
-        # contains unreachable (not in all_tasks), and drops it.
+        # contains unreachable (not in all_tasks), and adds it to the
+        # returned dropped set.
         #
         # The _chain generator walks anchor's chain (outer_tg then
         # phantom_tg) to compute which tasks reference the dropped group,
-        # advancing past the first yield because outer_tg != phantom_tg.
-        # _clean then nullifies _task_group on every direct element of
-        # phantom_tg whose uuid matches, recursing into TaskGroup elements.
-        roots = DAG._find_root_tasks(anchor)
+        # advancing past the first yield because outer_tg != phantom_tg,
+        # so the warning message lists anchor as the sole referrer.
+        #
+        # The returned dropped set is used by to_elements_lists to skip
+        # phantom taskgroups ; _task_group attributes are intentionally
+        # left untouched (shared across DAG constructions in the same kernel).
+        roots, dropped = DAG._find_root_tasks(anchor)
 
         assert anchor in roots
-        # _task_group refs cleaned by _clean on direct elements with uuid match:
-        assert outer_tg._task_group is None
-        assert inner_tg._task_group is None
-        assert unreachable._task_group is None
-        # _clean recursed into outer_tg.elements=[anchor]:
-        #   anchor._task_group is outer_tg, uuid mismatch with phantom_tg -> skipped.
+        assert phantom_tg in dropped
+        # _task_group refs are NOT mutated by the new implementation;
+        # the chain is preserved verbatim so later DAG constructions in
+        # the same kernel are not poisoned.
+        assert outer_tg._task_group is phantom_tg
+        assert inner_tg._task_group is phantom_tg
+        assert unreachable._task_group is phantom_tg
         assert anchor._task_group is outer_tg
-        # _clean recursed into inner_tg.elements=[inner_elem]:
-        #   inner_elem._task_group is inner_tg, uuid mismatch with phantom_tg -> skipped.
         assert inner_elem._task_group is inner_tg
 
 
@@ -2181,10 +2195,9 @@ class TestDagToElementsLists:
         def leaf_t(x):
             return x
 
-        root_t >> leaf_t
-
         @dag
         def d():
+            root_t >> leaf_t
             return leaf_t
 
         return d
@@ -2232,10 +2245,9 @@ class TestDagToElementsLists:
         def tc(x, y):
             return x
 
-        outer_tg >> tc
-
         @dag
         def d_with_tg():
+            outer_tg >> tc
             return tc
 
         _, gl = d_with_tg.to_elements_lists()
@@ -2264,10 +2276,9 @@ class TestDagToElementsLists:
         def tc(x, y):
             return x
 
-        outer_tg >> tc
-
         @dag
         def d_with_tg():
+            outer_tg >> tc
             return tc
 
         _, gl = d_with_tg.to_elements_lists()
@@ -2318,14 +2329,46 @@ class TestDagToElementsLists:
         def merge_t(x):
             return x
 
-        root_t >> merge_t
-
         @dag
         def d():
+            root_t >> merge_t
             return merge_t
 
         tl, gl = d.to_elements_lists()
         assert tl[1]["merge_func"] is not None
+
+    def test_to_elements_lists_skips_phantom_taskgroup_in_chain(self):
+        """Covers the phantom-skip branches in to_elements_lists.
+
+        When a task reachable from the DAG roots has its ``_task_group``
+        pointing at a phantom taskgroup (one that contains an element
+        not reachable from the DAG roots), ``to_elements_lists`` skips
+        the phantom both when resolving the effective taskgroup for the
+        tasktypes entry and when walking the taskgroup hierarchy for
+        the taskgroups list.
+        """
+        root = _real_task("phantom_chain_root")
+        reachable = _real_task("phantom_chain_reachable")
+        unreachable = _real_task("phantom_chain_unreachable")
+
+        # phantom_tg wraps both reachable and unreachable ; because
+        # unreachable is not reachable from the DAG roots,
+        # _drop_unanchored_taskgroups detects phantom_tg as phantom.
+        phantom_tg = TaskGroup("PhantomChainTG", reachable, unreachable)
+        assert reachable._task_group is phantom_tg
+
+        @dag
+        def d():
+            root >> reachable
+            return reachable
+
+        tl, gl = d.to_elements_lists()
+        # The phantom taskgroup is not included in the groups list.
+        assert all(g["name"] != "PhantomChainTG" for g in gl)
+        # The reachable task's effective taskgroup is None (phantom
+        # skipped via the effective_tg walk-up).
+        reachable_entry = next(e for e in tl if e["name"] == "phantom_chain_reachable")
+        assert reachable_entry["taskgroup_uuid"] is None
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2450,10 +2493,9 @@ class TestDagInit:
         def init_tc(x, y):
             return x
 
-        tg >> init_tc
-
         @dag
         def d_init_tg():
+            tg >> init_tc
             return init_tc
 
         return d_init_tg

@@ -242,12 +242,6 @@ def parallel_dag_agg(inp):
     return inp["parallel_dag_proc"]
 
 
-@dag
-def parallel_dag():
-    parallel_dag_gen >> parallel_dag_proc >> parallel_dag_agg
-    return parallel_dag_agg
-
-
 # ══════════════════════════════════════════════════════════════════════════════
 #  _TaskRegistry
 # ══════════════════════════════════════════════════════════════════════════════
@@ -765,6 +759,29 @@ class TestTopologicalSort:
         result = _topological_sort([tg, a])
         assert result == [a]
 
+    def test_phantom_taskgroup_skipped_in_group_resolution(self):
+        """Covers the phantom-skip branch in _topological_sort.
+
+        When a task's ``_task_group`` is a phantom taskgroup (passed
+        via ``phantom_tgs``), ``_topological_sort`` walks up the
+        ``_task_group`` chain to skip it, ensuring the task itself
+        (not the phantom group) appears in the topological order.
+        """
+        root = make_task("root")
+        child = make_task("child")
+        root.children.append(child)
+        child.parents.append(root)
+
+        # phantom_tg wraps child and an unreachable task ;
+        # child._task_group is phantom_tg, passed via phantom_tgs.
+        unreachable = make_task("unreachable")
+        phantom_tg = make_tg("PhantomTG", elements=[child, unreachable])
+
+        order = _topological_sort([root], phantom_tgs={phantom_tg})
+        # child appears as a TaskType (phantom group skipped).
+        assert child in order
+        assert phantom_tg not in order
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  _find_subdag_end
@@ -1261,6 +1278,16 @@ class TestExecute:
 
     def test_parallel_subdag_executed(self, runtime_env, isolated_dao):
         # is_parallel branch in _execute
+        # DAG is constructed at the point of use so the ``>>`` edges
+        # wired inside the dag body are fresh when _topological_sort
+        # traverses them. Module-level task definitions stay at module
+        # scope for cloudpickle serialisation in subprocess-based
+        # parallel branches.
+        @dag
+        def parallel_dag():
+            parallel_dag_gen >> parallel_dag_proc >> parallel_dag_agg
+            return parallel_dag_agg
+
         result, _ = execute(parallel_dag)
         assert result == 6
 
