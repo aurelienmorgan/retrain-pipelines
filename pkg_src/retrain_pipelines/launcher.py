@@ -169,6 +169,37 @@ def _run_helper(
     return payload
 
 
+def _load_dag(dag_module_name: str) -> Any:
+    """Import and validate the user's ``retrain_pipeline`` object.
+
+    Resolves ``dag_module_name`` (already on ``sys.path``) and retrieves
+    its ``retrain_pipeline`` attribute, verifying it is an instance of
+    :class:`retrain_pipelines.dag_engine.core.core.DAG`.
+
+    Raises
+    ------
+        ImportError: if the module exposes no ``retrain_pipeline``.
+        TypeError: if ``retrain_pipeline`` is not a ``DAG`` instance.
+    """
+    import importlib
+
+    from retrain_pipelines.dag_engine.core.core import DAG
+
+    module = importlib.import_module(dag_module_name)
+    try:
+        dag = module.retrain_pipeline
+    except AttributeError as exc:
+        raise ImportError(
+            f"module {dag_module_name!r} does not expose a 'retrain_pipeline' attribute"
+        ) from exc
+    if not isinstance(dag, DAG):
+        raise TypeError(
+            f"'retrain_pipeline' in module {dag_module_name!r} is {type(dag).__name__},"
+            + " expected a DAG instance"
+        )
+    return dag
+
+
 def launch(
     pipeline_fullpath: str,
     params: dict | None = None,
@@ -200,22 +231,27 @@ import cloudpickle
 with open({repr(params_file)}, 'rb') as rf:
     params = cloudpickle.load(rf)
 from retrain_pipelines.dag_engine.runtime import execute
-from {dag_module_name} import retrain_pipeline
+from retrain_pipelines.launcher import _load_dag
+
 try:
+    retrain_pipeline = _load_dag({dag_module_name!r})
     result = ('ok', execute(retrain_pipeline, params=params))
 except Exception as e:
     result = ('err', e)
+
 with open({repr(env_file)}, 'w') as wf1:
     wf1.write(os.environ.get('retrain_pipeline_type', ''))
+
 with open({repr(result_file)}, 'wb') as wf2:
     cloudpickle.dump(result, wf2)
+
 os._exit(0)
 """
 
     def _pre_load():
         # ensure retrain-pipelines python modules
         # load properly for "context_dump"
-        # and "final_result" (below) to unpickle sucessfully
+        # and "final_result" (below) to unpickle successfully
         # if holding any reference to custom classes
         if os.path.exists(env_file):
             with open(env_file) as rf:
@@ -257,36 +293,51 @@ def dag_help(pipeline_fullpath: str):
     to suppress retrain_pipelines log records
     emitted at DAG instantiation time,
     so only the help string itself is
-    returned to the caller.
+
+    pipeline import failures are serialized and
+    re-raised in the calling process.
     """
     dag_module_name = os.path.splitext(os.path.basename(pipeline_fullpath))[0]
     launch_dir = os.path.dirname(pipeline_fullpath)
 
     def _helper_body(result_file):
         return f"""
-import os, sys, logging
+import os, sys, logging, cloudpickle
+
 os.environ['RP_LAUNCHER_SUBPROCESS'] = '1'
 sys.path.insert(0, {repr(launch_dir)})
-import cloudpickle
+
 _orig_handle = logging.Logger.handle
-logging.Logger.handle = lambda self, record: \\
-    None if self.name.startswith('retrain_pipelines') \\
+logging.Logger.handle = lambda self, record: (
+    None if self.name.startswith('retrain_pipelines')
     else _orig_handle(self, record)
-from {dag_module_name} import retrain_pipeline
-logging.Logger.handle = _orig_handle
+)
+
 try:
-    result = ('ok', retrain_pipeline.help())
-except Exception as e:
-    result = ('err', e)
+    try:
+        from retrain_pipelines.launcher import _load_dag
+        retrain_pipeline = _load_dag({dag_module_name!r})
+    except Exception as e:
+        result = ('err', e)
+    else:
+        logging.Logger.handle = _orig_handle
+        try:
+            result = ('ok', retrain_pipeline.help())
+        except Exception as e:
+            result = ('err', e)
+finally:
+    logging.Logger.handle = _orig_handle
+
 with open({repr(result_file)}, 'wb') as wf:
     cloudpickle.dump(result, wf)
+
 os._exit(0)
 """
 
     return _run_helper(pipeline_fullpath, _helper_body)
 
 
-def dag_render_svg(pipeline_fullpath: str) -> str:
+def dag_render_svg(pipeline_fullpath: str) -> str | None:
     """
     Generate the HTML rendering in a dedicated subprocess.
 
@@ -301,20 +352,32 @@ import os, sys, logging
 os.environ['RP_LAUNCHER_SUBPROCESS'] = '1'
 sys.path.insert(0, {repr(launch_dir)})
 import cloudpickle
+
 _orig_handle = logging.Logger.handle
 logging.Logger.handle = lambda self, record: \\
     None if self.name.startswith('retrain_pipelines') \\
     else _orig_handle(self, record)
-from {dag_module_name} import retrain_pipeline
-logging.Logger.handle = _orig_handle
+
 try:
-    from retrain_pipelines.dag_engine.renderer import dag_svg
-    html_body_str = dag_svg(retrain_pipeline)
-    result = ('ok', html_body_str)
-except Exception as e:
-    result = ('err', e)
+    try:
+        from retrain_pipelines.launcher import _load_dag
+        retrain_pipeline = _load_dag({dag_module_name!r})
+    except Exception as e:
+        result = ('err', e)
+    else:
+        logging.Logger.handle = _orig_handle
+        try:
+            from retrain_pipelines.dag_engine.renderer import dag_svg
+            html_body_str = dag_svg(retrain_pipeline)
+            result = ('ok', html_body_str)
+        except Exception as e:
+            result = ('err', e)
+finally:
+    logging.Logger.handle = _orig_handle
+
 with open({repr(result_file)}, 'wb') as wf:
     cloudpickle.dump(result, wf)
+
 os._exit(0)
 """
 
@@ -329,6 +392,10 @@ def dag_render(pipeline_fullpath: str) -> None:
       - (see dag_help for the Logger.handle patch rationale).
     """
     html_body_str = dag_render_svg(pipeline_fullpath)
+
+    if html_body_str is None:
+        # case "not a fullpath to a valid pipeline module"
+        return
 
     from IPython.display import HTML, display
 
