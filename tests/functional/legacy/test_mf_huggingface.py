@@ -45,9 +45,9 @@ def delete_repo_safe_if_exists(
 def test_mf_unsloth_func_call_litserve():
     # assumes the "requirements.txt" from the subdir
     # of the herein "sample pipeline"
-    # are installed in an env named "metaflow_unsloth_venv"
+    # are installed in an env named "metaflow_unsloth_venv_2"
     # (would it be through conda or venv)
-    env = get_venv(virtual_env_name="metaflow_unsloth_venv")
+    env = get_venv(virtual_env_name="metaflow_unsloth_venv_2")
 
     hf_api = HfApi()
     hf_token = os.getenv("HF_TOKEN", None)

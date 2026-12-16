@@ -95,7 +95,8 @@ def _ngrok_start(port: int) -> str | None:
                 os.environ["NGROK_AUTHTOKEN"] = token
 
     try:
-        tunnel = ngrok.connect(port, bind_tls=True)
+        # pyngrok >= 9 defaults to ngrok v3 Endpoints (HTTPS by default);
+        tunnel = ngrok.connect(port)
     except PyngrokNgrokError as e:
         logger.warning(
             "[white on #9a2bab]"
@@ -108,13 +109,13 @@ def _ngrok_start(port: int) -> str | None:
             + "[#c39c1a on black]retrain-pipelines[/]."
             "[/]"
         )
-        msg = (
-            e.ngrok_error
-            .encode("raw_unicode_escape")
-            .decode("unicode_escape")
-            .replace("\r", "")
-            .strip()
-        )
+        # ngrok_error can be None (e.g. HTTP 400 from the agent API)
+        raw = getattr(e, "ngrok_error", None) or str(e)
+        try:
+            msg = raw.encode("raw_unicode_escape").decode("unicode_escape")
+        except (UnicodeError, ValueError):
+            msg = raw
+        msg = msg.replace("\r", "").strip()
         msg = re.sub(r"(https?://\S+)", r"[#4d0066 on #FFD700 link=\1]\1[/]", msg)
         logger.warning(f"[bold]{msg}[/]")
         return None

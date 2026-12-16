@@ -227,6 +227,9 @@ class BaseModelExt(BaseModel, metaclass=_CleanDirMeta):
             out.append(name)
         return out
 
+    def __str__(self) -> str:
+        return self.__repr__()
+
 
 # //////////////////////////////////////////////////////////////////////////////////////////////////
 

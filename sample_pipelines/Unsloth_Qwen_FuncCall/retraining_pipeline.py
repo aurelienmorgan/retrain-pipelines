@@ -1420,7 +1420,7 @@ def model_version_blessing() -> None:
                             [
                                 t
                                 for t in execution.get_tasks_with_name(
-                                    task_type_name="pipeline_card"
+                                    tasktype_name="pipeline_card"
                                 )
                                 if t.end_timestamp and t.success
                             ]

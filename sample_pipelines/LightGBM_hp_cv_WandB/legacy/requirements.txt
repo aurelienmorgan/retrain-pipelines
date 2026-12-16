@@ -4,11 +4,12 @@ setuptools==65.5.0
 metaflow===2.10.0
 metaflow-card-html==1.0.2
 wandb===0.21.1
-lightgbm===3.3.5
+lightgbm===4.5.0
 dask[complete]===2024.8.0
 numpy===1.26.4
 scikit-learn===1.5.1
 matplotlib===3.9.2
+docker==7.2.0  # pip: docker==7.2.0 ; conda:  docker-py=7.2.0
 ipykernel===6.29.5
 networkx===3.2.1
 graphviz===0.20.3

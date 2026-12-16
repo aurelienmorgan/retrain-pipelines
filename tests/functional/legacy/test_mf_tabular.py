@@ -22,9 +22,9 @@ def test_mf_lightgbm_regress_mlserver():
 
     # assumes the "requirements.txt" from the subdir
     # of the herein "sample pipeline"
-    # are installed in an env named "mf_lightgbm_3_10"
+    # are installed in an env named "mf_lightgbm_3_10_II"
     # (would it be through conda or venv)
-    env = get_venv(virtual_env_name="mf_lightgbm_3_10")
+    env = get_venv(virtual_env_name="mf_lightgbm_3_10_II")
 
     pipeline_hp_grid = {
         "boosting_type": ["gbdt"],
@@ -72,9 +72,9 @@ def test_mf_tabnet_classif_torchserve():
 
     # assumes the "requirements.txt" from the subdir
     # of the herein "sample pipeline"
-    # are installed in an env named "metaflow_pytorch_2_venv"
+    # are installed in an env named "metaflow_pytorch_3_venv"
     # (would it be through conda or venv)
-    env = get_venv(virtual_env_name="metaflow_pytorch_2_venv")
+    env = get_venv(virtual_env_name="metaflow_pytorch_3_venv")
 
     pipeline_hp_grid = {
         "trainer": {

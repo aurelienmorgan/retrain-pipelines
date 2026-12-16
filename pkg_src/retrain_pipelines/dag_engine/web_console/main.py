@@ -97,6 +97,7 @@ def _webconsole_start(port: int):
     # (shouldn't happen with flag above, but safety check)
     if _server_thread and _server_thread.is_alive():
         logger.warning("\N{WHITE HEAVY CHECK MARK} Server already running " + "in this process.")
+        _logger_controller.deactivate()
         return
 
     # Try to acquire lock

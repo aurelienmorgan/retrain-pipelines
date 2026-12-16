@@ -165,6 +165,42 @@ class TestNgrokStart:
 
         assert result is None
 
+    def test_returns_none_on_pyngrok_error_with_undecodable_payload(self):
+        """Cover the fallback branch of the ``PyngrokNgrokError`` handler
+        where the ``raw_unicode_escape`` => ``unicode_escape`` round-trip on
+        ``e.ngrok_error`` raises a ``UnicodeError``.
+        """
+
+        class PyngrokNgrokError(Exception):
+            def __init__(self, msg="err"):
+                super().__init__(msg)
+                self.ngrok_error = msg
+
+        ngrok_mod = MagicMock()
+        # Truncated \u escape: encode keeps it as ASCII bytes, decode raises.
+        ngrok_mod.connect.side_effect = PyngrokNgrokError("\\u0")
+
+        pyngrok_pkg = types.ModuleType("pyngrok")
+        exc_mod = types.ModuleType("pyngrok.exception")
+        exc_mod.PyngrokNgrokError = PyngrokNgrokError
+        pyngrok_pkg.ngrok = ngrok_mod
+
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "pyngrok": pyngrok_pkg,
+                    "pyngrok.ngrok": ngrok_mod,
+                    "pyngrok.exception": exc_mod,
+                },
+            ),
+            patch.dict("os.environ", {"NGROK_AUTHTOKEN": "tok"}),
+            patch.object(nb, "_notebook_env", return_value="local"),
+        ):
+            result = nb._ngrok_start(8000)
+
+        assert result is None
+
     def test_reads_colab_secret_when_no_env_token(self):
         tunnel = MagicMock()
         tunnel.public_url = "https://colab.ngrok.io"

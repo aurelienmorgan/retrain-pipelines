@@ -311,11 +311,7 @@ class RichLoggingController:
 
         package_name = __name__.split(".")[0]
 
-        if (not name or package_name == name) and not any(
-            isinstance(h, CustomRichHandler) for h in logger.handlers
-        ):
-            logger.handlers += [CustomRichHandler(markup=True)]
-
+        # 1) Convert existing into ``CustomRichHandler``
         if not (name and name.startswith("uvicorn")) and isinstance(logger, logging.Logger):
             logger.handlers = [
                 CustomRichHandler(markup=True, level=h.level)
@@ -326,6 +322,12 @@ class RichLoggingController:
                 else h
                 for h in logger.handlers
             ]
+
+        # 2) add ``CustomRichHandler`` if none already present
+        if (not name or package_name == name) and not any(
+            isinstance(h, CustomRichHandler) for h in logger.handlers
+        ):
+            logger.handlers += [CustomRichHandler(markup=True)]
 
         self._logger_to_rich[name] = logger
 
