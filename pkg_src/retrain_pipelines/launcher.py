@@ -17,6 +17,7 @@ so it is available in os.environ before the result file is deserialized
 
 import argparse
 import ast
+import json
 import logging
 import os
 import re
@@ -24,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import traceback
 from collections.abc import Callable
@@ -32,6 +34,7 @@ from typing import Any
 import cloudpickle
 
 from retrain_pipelines.__version__ import __version__
+from retrain_pipelines.dag_engine.config import LAUNCHER_CONFIG_ENTRIES
 
 _dag_render_cell_hash = None
 
@@ -430,33 +433,156 @@ def dag_render(pipeline_fullpath: str) -> None:
     )
 
 
+################################################################
+#               executor configuration entries                 #
+################################################################
+# The executor has no dedicated config file ; its configuration is
+# entirely environment-driven (see dag_engine.config.Config).
+
+
+def _config_report() -> list[dict]:
+    """Resolve every executor configuration entry.
+
+    Each entry dict holds the RP_* environment variable name, its source
+    ('env' when set in the environment, 'default' otherwise), the resolved
+    value and a short description.
+
+    Resolution errors (e.g. NotSupportedError when RP_ASSETS_CACHE is an
+    S3 URI with no explicit RP_METADATASTORE_URL, or FileNotFoundError for
+    a ``sqlite:///`` parent directory that does not exist) are captured in
+    an 'error' key, not raised, so a single bad entry does not hide the
+    others.
+    """
+    report = []
+    for env_name, getter, description in LAUNCHER_CONFIG_ENTRIES:
+        entry: dict[str, Any] = {
+            "name": env_name,
+            "source": "env" if os.environ.get(env_name) is not None else "default",
+            "description": description,
+        }
+        try:
+            entry["value"] = getter()
+        except Exception as e:
+            entry["value"] = None
+            entry["error"] = f"{type(e).__name__}: {e}"
+        report.append(entry)
+    return report
+
+
+def _print_config_report(report: list[dict]) -> None:
+    """Print a configuration report as aligned plain-text entries."""
+    name_width = max(len(entry["name"]) for entry in report)
+    for entry in report:
+        if entry.get("error") is not None:
+            value_str = f"<unavailable ; {entry['error']}>"
+        else:
+            value_str = entry["value"]
+        print(f"{entry['name']:<{name_width}}  [{entry['source']}]  {value_str}")
+        print(f"{'':<{name_width}}    {entry['description']}")
+
+
+def make_config_parser() -> argparse.ArgumentParser:
+    """Build the ``retrain_pipelines config`` argument parser.
+
+    Standalone parser : the 'config' action is not pipeline-bound
+    (it takes no filefullname operand, unlike start/restart/help/render).
+    It is fed only what follows the 'config' token, like the WebConsole's
+    ``config`` sub-parser.
+    """
+    # bullet list generated from LAUNCHER_CONFIG_ENTRIES
+    # (single source of truth)
+    config_bullets = "\n".join(
+        textwrap.fill(
+            f"- {env_name} : {entry_description}",
+            width=76,
+            initial_indent="  ",
+            subsequent_indent="    ",
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+        for env_name, _getter, entry_description in LAUNCHER_CONFIG_ENTRIES
+    )
+    parser = argparse.ArgumentParser(
+        prog="retrain_pipelines config",
+        description=(
+            "Print the effective executor configuration.\n"
+            "\n"
+            "Each entry shows the RP_* environment variable name, its source "
+            "('env' when set in the environment, 'default' otherwise) and the "
+            "resolved value.\n"
+            "\n"
+            "Usage:\n"
+            "  retrain_pipelines config\n"
+            "  retrain_pipelines config RP_METADATASTORE_URL\n"
+            "  retrain_pipelines config --json\n"
+            "\n"
+            "Configuration entries :\n"
+            f"{config_bullets}\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.set_defaults(action="config")
+    parser.add_argument(
+        "name",
+        nargs="?",
+        default=None,
+        help="optional RP_* environment variable name ; " + "prints that single entry only.",
+    )
+    parser.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        help="output the configuration as JSON.",
+    )
+    return parser
+
+
+def is_config_invocation(argv: list[str]) -> bool:
+    """Tell whether *argv* is a standalone 'config' action invocation.
+
+    The 'config' action is not pipeline-bound : it takes no filefullname
+    operand. Only claim a leading 'config' token when it cannot be one,
+    i.e. when it is not followed by one of the pipeline-bound actions
+    (start, restart, help, render), so that a pipeline file literally
+    named 'config' keeps its legacy ``retrain_pipelines config start``
+    reading (filefullname='config').
+    """
+    return (
+        bool(argv)
+        and argv[0] == "config"
+        and (len(argv) == 1 or argv[1] not in ("start", "restart", "help", "render"))
+    )
+
+
+################################################################
+
+
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="retrain_pipelines",
         description=(
             "Launch, inspect, or render a retrain-pipelines DAG.\n"
             "\n"
-            "Usage (notebook):\n"
-            "  %retrain_pipelines pipeline.py start --exec-params {dict}\n"
-            "  %retrain_pipelines pipeline.py help\n"
-            "  %retrain_pipelines pipeline.py render\n"
             "\n"
-            "Usage (CLI):\n"
-            "  retrain_pipelines pipeline.py start --exec-params {dict}\n"
+            "Usage:\n"
+            "  retrain_pipelines pipeline.py start --exec-params <dict> --exec-workers <dict>\n"
+            "  retrain_pipelines pipeline.py restart <restart_from> --exec-workers <dict>\n"
             "  retrain_pipelines pipeline.py help\n"
             "  retrain_pipelines pipeline.py render\n"
+            "  retrain_pipelines config [NAME] [--json]\n"
             "\n"
             "Each action provides its own '--help' documentation.\n"
             "For example:\n"
             "  retrain_pipelines pipeline.py render --help\n"
             "\n"
             "The 'start' action returns the pipeline payload (final_result, context_dump).\n"
+            "The 'restart' action re-executes from a task or task-group (not yet implemented).\n"
             "The 'help' action prints the pipeline's DAG help string.\n"
             "The 'render' action displays the DAG as an interactive SVG:\n"
             "  - in a notebook: inline via IPython.display.HTML\n"
             "  - in a CLI with TTY: opens the default web browser\n"
             "  - in a CLI without TTY: returns the innerHtml of the DOM element\n"
-            "The 'restart' action re-executes from a task or task-group (not yet implemented)."
+            "The 'config' action resolves and prints the effective executor configuration."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -475,7 +601,7 @@ def make_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(
         dest="action",
         required=True,
-        metavar="{start,restart,help,render}",
+        metavar="{start,restart,help,render,config}",
     )
 
     start_parser = subparsers.add_parser(
@@ -486,10 +612,10 @@ def make_parser() -> argparse.ArgumentParser:
             "the payload (final_result, context_dump).\n"
             "\n"
             "Usage (notebook):\n"
-            "  %retrain_pipelines pipeline.py start --exec-params {dict}\n"
+            "  %retrain_pipelines pipeline.py start --exec-params <dict> --exec-workers <dict>\n"
             "\n"
             "Usage (CLI):\n"
-            '  retrain_pipelines pipeline.py start --exec-params \'{"key": "val"}\''
+            '  retrain_pipelines pipeline.py start --exec-params \'{"key": "val"}\' --exec-workers \'{"key": "val"}\''  # noqa: E501
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -650,6 +776,23 @@ def run_action(args, ns: dict | None = None, filefullname: str | None = None) ->
             f"the {args.action} action is not supported yet in retrain-pipelines v{__version__}"
         )
 
+    if args.action == "config":
+        report = _config_report()
+        if args.name is not None:
+            valid_names = [entry["name"] for entry in report]
+            report = [entry for entry in report if entry["name"] == args.name]
+            if not report:
+                print(
+                    f"\N{CROSS MARK} Unknown configuration entry: {args.name}. "
+                    + f"Valid entries: {', '.join(valid_names)}."
+                )
+                return
+        if args.json_output:
+            print(json.dumps(report, indent=2))
+        else:
+            _print_config_report(report)
+        return
+
     if filefullname is None and ns is None:
         filefullname = validate_path(args.filefullname)
     if filefullname is None:
@@ -725,6 +868,25 @@ def run_action(args, ns: dict | None = None, filefullname: str | None = None) ->
 def cli_utility() -> None:
     os.environ["RP_CLI_UTILITY_LAUNCHED"] = "True"
     argv = sys.argv[1:]
+    if is_config_invocation(argv):
+        # 'config' is not pipeline-bound : unlike start/restart/help/render,
+        # it takes no filefullname operand. Dispatch it to its own parser
+        # ahead of make_parser(), whose required filefullname positional
+        # would otherwise swallow the 'config' token.
+        # make_config_parser() itself is fed only what follows that token.
+        return run_action(make_config_parser().parse_args(argv[1:]), ns=None)
+
+    # past this point, every action is pipeline-bound and requires a filename
+    if (
+        argv
+        and argv[0] in ("start", "restart", "help", "render")
+        and (len(argv) == 1 or argv[1] not in ("start", "restart", "help", "render"))
+    ):
+        make_parser().error(
+            f"'{argv[0]}' must be preceded by the pipeline file : "
+            f"retrain_pipelines pipeline.py {argv[0]} ..."
+        )
+
     for flag in ("--exec-params", "--exec-workers"):
         if flag in argv:
             idx = argv.index(flag)

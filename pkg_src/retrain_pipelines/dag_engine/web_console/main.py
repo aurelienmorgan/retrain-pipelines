@@ -17,7 +17,6 @@ from ...utils.rich_logging import framed_rich_log_str
 from ..config import Config
 from ..rp_logging import RichLoggingController
 from . import api
-from .main_cli_utility import webconsole_shutdown_cli, webconsole_start_cli  # noqa: F401
 from .utils.server_logs import get_log_config, get_log_websocket_endpoint
 from .views import execution, home, server
 from .views.error_pages import error_page

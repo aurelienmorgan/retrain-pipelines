@@ -1,17 +1,34 @@
 """
 Unit tests for retrain_pipelines.dag_engine.web_console.main_cli_utility.
 
+All action tests drive the real ``cli_utility`` entry point : sys.argv is
+assigned directly (with autouse snapshot/restore) rather than patched,
+parsed by the real argparse parser and dispatched through run_action.
 Only OS-level primitives that must not execute for real are mocked:
-os.fork, os.kill, os.ttyname, os.dup2, os._exit, sys.exit,
-socket binding, threading.Thread and time.sleep. sys.argv is assigned
-directly (with autouse snapshot/restore) rather than patched. The
+os.fork, os.kill, os.ttyname, os.dup2, os.unlink, os._exit, sys.exit,
+socket binding, threading.Thread and time.sleep. The
 webconsole_start / webconsole_shutdown entry points imported from main
 are exercised as real code, with their server-acquisition path
 neutralised at the socket layer (bind failure) so no real uvicorn server
 is ever launched. File I/O is exercised against tmp_path where the test
-itself controls the pid file.
+itself controls the pid file : the module's own ``_pid_file`` seam is
+redirected there, and ``_daemonize`` is neutralised in the start-action
+tests so no real fork happens in the test process (the daemonize flow
+itself is exercised for real by TestDaemonize, with only os.fork mocked).
+
+The notebook-context branches (run_action with a non-None ns, which the
+entry point never produces) are driven through run_action directly, with
+main module state arranged in place (same technique as
+_prime_fake_server) and their log output captured via the dag_engine
+subtree's capture_log fixture. The config resolution-error path is
+triggered through the dag_engine subtree's storage fixtures : the
+``assets_cache`` fixture (parametrized local / S3 MinIO) provides the
+real RP_ASSETS_CACHE value, and its S3 param paired with no
+RP_METADATASTORE_URL is the documented resolution-error trigger.
 """
 
+import json
+import logging
 import os
 import signal
 import sys
@@ -22,6 +39,7 @@ import pytest
 
 import retrain_pipelines.dag_engine.web_console.main as main
 import retrain_pipelines.dag_engine.web_console.main_cli_utility as cli
+from retrain_pipelines.dag_engine.config import WEBCONSOLE_CONFIG_ENTRIES
 
 
 @pytest.fixture(autouse=True)
@@ -306,51 +324,51 @@ class TestDaemonize:
 
 
 # ---------------------------------------------------------------------------
-# webconsole_start_cli
+# start action (run_action dispatch, driven through cli_utility)
 # ---------------------------------------------------------------------------
 
 
-class TestWebconsoleStartCli:
+class TestStartAction:
     def test_daemonizes_by_default(self, tmp_path):
-        sys.argv = ["webconsole_start", "-p", "8000"]
+        sys.argv = ["webconsole", "start", "-p", "8000"]
         pid_path = str(tmp_path / "webconsole.pid")
         with (
             patch.object(cli, "_pid_file", return_value=pid_path),
             patch("socket.socket", return_value=_socket_mock()),
             patch.object(cli, "_daemonize") as mock_daemon,
         ):
-            cli.webconsole_start_cli()
+            cli.cli_utility()
         mock_daemon.assert_called_once_with(8000)
 
     def test_foreground_skips_daemonize_and_calls_start(self, tmp_path):
         """The foreground branch writes the pid file, then runs the real
         webconsole_start (gracefully neutralised at the socket bind layer)
         and enters the keepalive loop."""
-        sys.argv = ["webconsole_start", "--foreground", "-p", "8000"]
+        sys.argv = ["webconsole", "start", "--foreground", "-p", "8000"]
         pid_path = str(tmp_path / "webconsole.pid")
         with (
             patch.object(cli, "_pid_file", return_value=pid_path),
             patch("socket.socket", return_value=_socket_mock(bind_exc=OSError)),
             patch("time.sleep", side_effect=KeyboardInterrupt),
         ):
-            cli.webconsole_start_cli()
+            cli.cli_utility()
 
         # pid file is written in the foreground branch before webconsole_start
         assert os.path.exists(pid_path)
 
     def test_refuses_duplicate_instance_same_terminal(self, tmp_path, capsys):
-        sys.argv = ["webconsole_start", "-p", "8000"]
+        sys.argv = ["webconsole", "start", "-p", "8000"]
         pid_path = str(tmp_path / "webconsole.pid")
         with open(pid_path, "w") as f:
             f.write(f"{os.getpid()}:8000")  # current process => kill(pid, 0) succeeds
 
         with patch.object(cli, "_pid_file", return_value=pid_path):
-            cli.webconsole_start_cli()
+            cli.cli_utility()
 
         assert "already" in capsys.readouterr().out.lower()
 
     def test_removes_stale_pid_file_and_proceeds(self, tmp_path):
-        sys.argv = ["webconsole_start", "-p", "8000"]
+        sys.argv = ["webconsole", "start", "-p", "8000"]
         pid_path = str(tmp_path / "webconsole.pid")
         with open(pid_path, "w") as f:
             f.write("99999:8000")  # dead process
@@ -360,40 +378,59 @@ class TestWebconsoleStartCli:
             patch("socket.socket", return_value=_socket_mock()),
             patch.object(cli, "_daemonize"),
         ):
-            cli.webconsole_start_cli()
+            cli.cli_utility()
 
         assert not os.path.exists(pid_path)
 
     def test_refuses_when_port_in_use(self, tmp_path, capsys):
         """port check fires on the port."""
-        sys.argv = ["webconsole_start", "-p", "8000"]
+        sys.argv = ["webconsole", "start", "-p", "8000"]
         pid_path = str(tmp_path / "webconsole.pid")
 
         with (
             patch.object(cli, "_pid_file", return_value=pid_path),
             patch("socket.socket", return_value=_socket_mock(connect_ex_result=0)),
         ):
-            cli.webconsole_start_cli()
+            cli.cli_utility()
 
         assert "not available" in capsys.readouterr().out.lower()
 
+    def test_notebook_context_starts_in_process_server(self, capture_log):
+        """The notebook branch (ns is not None) forwards the start to the
+        in-process server and never touches the pid file / daemon machinery.
+
+        The real webconsole_start is exercised ; priming a running server
+        in main (same technique as _prime_fake_server) makes the singleton
+        guard fire, so the observable effect is its error log naming both
+        the port already in use and the requested one, and no socket is
+        ever bound.
+        """
+        args = cli.make_parser().parse_args(["start", "-p", "8000"])
+        main._process_has_server = True
+        main._running_port = 9999
+        with capture_log("", level=logging.WARNING) as captured:
+            cli.run_action(args, ns={})
+        assert "already running" in captured.getvalue()
+        assert "on port 9999 in this process" in captured.getvalue()
+        assert "on port 8000" in captured.getvalue()
+
 
 # ---------------------------------------------------------------------------
-# webconsole_shutdown_cli
+# shutdown action (run_action dispatch, driven through cli_utility)
 # ---------------------------------------------------------------------------
 
 
-class TestWebconsoleShutdownCli:
+class TestShutdownAction:
     def test_warns_when_no_pid_file(self, tmp_path, capsys):
-        sys.argv = ["webconsole_shutdown"]
+        sys.argv = ["webconsole", "shutdown"]
         with patch.object(
             cli, "_pid_file", return_value=str(tmp_path / "no_such_file.pid")
         ):
-            cli.webconsole_shutdown_cli()
+            cli.cli_utility()
         assert "no webconsole" in capsys.readouterr().out.lower()
 
     def test_sends_sigterm_to_correct_pid(self, tmp_path):
-        sys.argv = ["webconsole_shutdown"]
+        sys.argv = ["webconsole", "shutdown"]
         pid_path = str(tmp_path / "webconsole.pid")
         with open(pid_path, "w") as f:
             f.write("1234:8000")
@@ -402,12 +439,12 @@ class TestWebconsoleShutdownCli:
             patch.object(cli, "_pid_file", return_value=pid_path),
             patch("os.kill") as mock_kill,
         ):
-            cli.webconsole_shutdown_cli()
+            cli.cli_utility()
 
         mock_kill.assert_called_once_with(1234, signal.SIGTERM)
 
     def test_removes_pid_file_after_sigterm(self, tmp_path):
-        sys.argv = ["webconsole_shutdown"]
+        sys.argv = ["webconsole", "shutdown"]
         pid_path = str(tmp_path / "webconsole.pid")
         with open(pid_path, "w") as f:
             f.write("1234:8000")
@@ -416,12 +453,12 @@ class TestWebconsoleShutdownCli:
             patch.object(cli, "_pid_file", return_value=pid_path),
             patch("os.kill"),
         ):
-            cli.webconsole_shutdown_cli()
+            cli.cli_utility()
 
         assert not os.path.exists(pid_path)
 
     def test_warns_when_process_not_found(self, tmp_path, capsys):
-        sys.argv = ["webconsole_shutdown"]
+        sys.argv = ["webconsole", "shutdown"]
         pid_path = str(tmp_path / "webconsole.pid")
         with open(pid_path, "w") as f:
             f.write("99999:8000")
@@ -430,12 +467,12 @@ class TestWebconsoleShutdownCli:
             patch.object(cli, "_pid_file", return_value=pid_path),
             patch("os.kill", side_effect=ProcessLookupError),
         ):
-            cli.webconsole_shutdown_cli()
+            cli.cli_utility()
 
         assert "no process" in capsys.readouterr().out.lower()
 
     def test_removes_pid_file_even_when_process_not_found(self, tmp_path):
-        sys.argv = ["webconsole_shutdown"]
+        sys.argv = ["webconsole", "shutdown"]
         pid_path = str(tmp_path / "webconsole.pid")
         with open(pid_path, "w") as f:
             f.write("99999:8000")
@@ -444,13 +481,13 @@ class TestWebconsoleShutdownCli:
             patch.object(cli, "_pid_file", return_value=pid_path),
             patch("os.kill", side_effect=ProcessLookupError),
         ):
-            cli.webconsole_shutdown_cli()
+            cli.cli_utility()
 
         assert not os.path.exists(pid_path)
 
     def test_tolerates_pid_file_already_gone_at_unlink(self, tmp_path):
         """FileNotFoundError during os.unlink is swallowed silently."""
-        sys.argv = ["webconsole_shutdown"]
+        sys.argv = ["webconsole", "shutdown"]
         pid_path = str(tmp_path / "webconsole.pid")
         with open(pid_path, "w") as f:
             f.write("1234:8000")
@@ -461,4 +498,204 @@ class TestWebconsoleShutdownCli:
             patch("os.unlink", side_effect=FileNotFoundError),
         ):
             # Must not raise
-            cli.webconsole_shutdown_cli()
+            cli.cli_utility()
+
+    def test_notebook_context_shuts_down_in_process_server(self):
+        """The notebook branch (ns is not None) shuts down the in-process
+        server : the real webconsole_shutdown runs against a primed fake
+        server, so the exit-flag mutation and server-reference clearing
+        are the observable side effects."""
+        args = cli.make_parser().parse_args(["shutdown"])
+        fake_server = _prime_fake_server()
+        cli.run_action(args, ns={})
+        assert fake_server.should_exit is True
+        assert fake_server.force_exit is True
+        assert main._server is None
+
+
+# ---------------------------------------------------------------------------
+# status action (run_action dispatch, driven through cli_utility)
+# ---------------------------------------------------------------------------
+
+
+class TestStatusAction:
+    def test_warns_when_no_pid_file(self, tmp_path, capsys):
+        sys.argv = ["webconsole", "status"]
+        with patch.object(
+            cli, "_pid_file", return_value=str(tmp_path / "no_such_file.pid")
+        ):
+            cli.cli_utility()
+        assert "no webconsole" in capsys.readouterr().out.lower()
+
+    def test_reports_running_instance_as_serving(self, tmp_path, capsys):
+        """Live pid plus a reachable port probe.
+
+        os.kill is exercised for real on the test process's own pid,
+        which never raises for signal 0.
+        """
+        sys.argv = ["webconsole", "status"]
+        pid_path = str(tmp_path / "webconsole.pid")
+        with open(pid_path, "w") as f:
+            f.write(f"{os.getpid()}:8000")
+
+        with (
+            patch.object(cli, "_pid_file", return_value=pid_path),
+            patch("socket.socket", return_value=_socket_mock(connect_ex_result=0)),
+        ):
+            cli.cli_utility()
+
+        out = capsys.readouterr().out
+        assert f"pid={os.getpid()}" in out
+        assert "serving" in out
+
+    def test_reports_running_instance_port_not_reachable_yet(self, tmp_path, capsys):
+        """Live pid but the port probe fails : covers the branch reporting
+        that the server thread may still be binding its port."""
+        sys.argv = ["webconsole", "status"]
+        pid_path = str(tmp_path / "webconsole.pid")
+        with open(pid_path, "w") as f:
+            f.write(f"{os.getpid()}:8000")
+
+        with (
+            patch.object(cli, "_pid_file", return_value=pid_path),
+            patch("socket.socket", return_value=_socket_mock()),
+        ):
+            cli.cli_utility()
+
+        out = capsys.readouterr().out
+        assert f"pid={os.getpid()}" in out
+        assert "port not reachable yet" in out
+
+    def test_reports_stale_pid_file(self, tmp_path, capsys):
+        """Dead pid in the pid file : os.kill is neutralised so the stale
+        branch is deterministic regardless of the host's pid space."""
+        sys.argv = ["webconsole", "status"]
+        pid_path = str(tmp_path / "webconsole.pid")
+        with open(pid_path, "w") as f:
+            f.write("99999:8000")
+
+        with (
+            patch.object(cli, "_pid_file", return_value=pid_path),
+            patch("os.kill", side_effect=ProcessLookupError),
+        ):
+            cli.cli_utility()
+
+        assert "stale" in capsys.readouterr().out.lower()
+
+    @pytest.mark.parametrize(
+        "process_has_server, running_port, expected_fragments",
+        [
+            (True, 8000, ["running in this kernel", "8000"]),
+            (False, None, ["no webconsole running in this kernel"]),
+        ],
+    )
+    def test_notebook_context_reports_on_in_process_server(
+        self, process_has_server, running_port, expected_fragments, capsys
+    ):
+        """The notebook branch (ns is not None) reports on the in-process
+        server : main module state is arranged in place (same technique as
+        _prime_fake_server) and restored by the web_console conftest.
+
+        Parametrized over both sub-branches of the same dispatch block :
+        a server running in the kernel is reported with its port, the
+        absence of one falls to the warning branch."""
+        args = cli.make_parser().parse_args(["status"])
+        main._process_has_server = process_has_server
+        main._running_port = running_port
+        cli.run_action(args, ns={})
+        out = capsys.readouterr().out.lower()
+        for fragment in expected_fragments:
+            assert fragment in out
+
+
+# ---------------------------------------------------------------------------
+# config action (run_action dispatch, driven through cli_utility)
+# ---------------------------------------------------------------------------
+
+
+class TestConfigAction:
+    def test_prints_name_source_value_and_description_per_entry(self, capsys):
+        """Plain-text output : one aligned entry (name + [source] + value)
+        and one description line per configuration entry."""
+        sys.argv = ["webconsole", "config"]
+        cli.cli_utility()
+        out = capsys.readouterr().out
+        for env_name, _getter, description in WEBCONSOLE_CONFIG_ENTRIES:
+            assert env_name in out
+            assert description in out
+
+    def test_json_output_lists_every_entry(self, capsys):
+        sys.argv = ["webconsole", "config", "--json"]
+        cli.cli_utility()
+        report = json.loads(capsys.readouterr().out)
+        assert [entry["name"] for entry in report] == [
+            env_name for env_name, _getter, _description in WEBCONSOLE_CONFIG_ENTRIES
+        ]
+        for entry in report:
+            assert entry["source"] in ("env", "default")
+            assert "value" in entry
+
+    def test_filters_single_entry(self, capsys):
+        """A NAME argument restricts the report to that entry only."""
+        target_name = WEBCONSOLE_CONFIG_ENTRIES[0][0]
+        sys.argv = ["webconsole", "config", target_name, "--json"]
+        cli.cli_utility()
+        report = json.loads(capsys.readouterr().out)
+        assert [entry["name"] for entry in report] == [target_name]
+
+    def test_unknown_entry_lists_valid_names(self, capsys):
+        sys.argv = ["webconsole", "config", "NOT_AN_RP_VAR"]
+        cli.cli_utility()
+        out = capsys.readouterr().out
+        assert "Unknown configuration entry: NOT_AN_RP_VAR" in out
+        for env_name, _getter, _description in WEBCONSOLE_CONFIG_ENTRIES:
+            assert env_name in out
+
+    def test_resolution_error_captured_and_rendered_unavailable(
+        self, assets_cache, monkeypatch, capsys
+    ):
+        """An entry whose getter raises has the error captured in an
+        'error' key (value forced to None), not propagated, and renders
+        as '<unavailable ; ...>' in plain-text output instead of a value.
+
+        Runs against the dag_engine storage fixture ``assets_cache``
+        (parametrized local / S3 MinIO), which routes RP_ASSETS_CACHE to
+        a real backend instead of a hand-set value. With no explicit
+        RP_METADATASTORE_URL, an S3 assets cache is the documented
+        real-code trigger for a resolution error ; the local cache
+        resolves cleanly. The absence of RP_METADATASTORE_URL is the
+        other half of that documented trigger and no fixture expresses
+        the absence of an environment variable, so it is pinned with
+        monkeypatch.delenv. Both output modes are asserted against the
+        same S3 arrangement since they consume the very same captured
+        error.
+        """
+        monkeypatch.delenv("RP_METADATASTORE_URL", raising=False)
+
+        sys.argv = ["webconsole", "config", "--json"]
+        cli.cli_utility()
+        report = json.loads(capsys.readouterr().out)
+
+        if assets_cache.startswith("s3://"):
+            errored = [entry for entry in report if "error" in entry]
+            assert errored, "no configuration entry captured a resolution error"
+            for entry in errored:
+                assert entry["value"] is None
+                assert entry["error"] and ": " in entry["error"]
+
+            sys.argv = ["webconsole", "config"]
+            cli.cli_utility()
+            assert "<unavailable ; " in capsys.readouterr().out
+        else:
+            # local backend : the documented trigger does not fire, the
+            # assets-cache entry (when exposed by WEBCONSOLE_CONFIG_ENTRIES)
+            # resolves to the fixture-provided cache root.
+            assert not [
+                entry
+                for entry in report
+                if entry["name"] == "RP_ASSETS_CACHE" and "error" in entry
+            ]
+            for entry in report:
+                if entry["name"] == "RP_ASSETS_CACHE":
+                    assert str(assets_cache) in str(entry["value"])
+                    assert entry["source"] == "env"

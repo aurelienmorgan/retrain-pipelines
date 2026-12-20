@@ -1,4 +1,6 @@
 import os
+from collections.abc import Callable
+from typing import Any
 
 from ..utils.s3_utils import ensure_s3_bucket, is_s3_path
 
@@ -256,3 +258,126 @@ class Config:
 
         # Unsupported scheme – raise NotSupportedError
         raise NotSupportedError(f"Unsupported database scheme in RP_METADATASTORE_URL: {sync_url}")
+
+
+################################################################
+
+
+################################################################
+#                   LAUNCHER_CONFIG_ENTRIES                    #
+################################################################
+# entries expose it to the ``retrain_pipelines config`` read-only
+# action.
+# Mind dual-use "RP_*" env vars and describe below for its
+# specific role in ``dag_engine.runtime.execute`` usage only.
+
+
+LAUNCHER_CONFIG_ENTRIES: list[tuple[str, Callable[[], Any], str]] = [
+    (
+        "RP_ASSETS_CACHE",
+        Config.get_assets_cache_root,
+        "local path or ``s3://`` URI (bucket created if missing) ; "
+        + "- parents the executor's inner-workings serialization stores "
+        + "(DAG.params, execution context, tasks payloads, etc.) and "
+        + "the default ``sqlite:///`` metadatastore location, hence "
+        + "only local (non-S3) filesystems are supported if the "
+        + "database (change default via ``RP_WEB_SERVER_URL``) is "
+        + "SQlite. "
+        + "- also parents the default artifacts store (you have the "
+        + "possibility to change the default separately via "
+        + "``RP_ARTIFACTS_STORE``, as described below)",
+    ),
+    (
+        "RP_ARTIFACTS_STORE",
+        Config.get_artifacts_store_root,
+        "artifacts store root ; local path or ``s3://`` URI accepted. "
+        + "Home to non-model, non-dataset, and non-metadata artifacts "
+        + "(training code, scripts, and configuration files, data "
+        + "validation reports, charts, and documentation, feature "
+        + "engineering outputs, etc.). "
+        + "If unset, default to a subdir of ``RP_ASSETS_CACHE``",
+    ),
+    (
+        "RP_WEB_SERVER_PORT",
+        Config.get_web_server_port,
+        "web server port ; ignored when ``RP_WEB_SERVER_URL`` is set.",
+    ),
+    (
+        "RP_WEB_SERVER_URL",
+        Config.get_web_server_url,
+        "web server URL <scheme>://<hostname>:<port> , i.e. the "
+        + "WebConsole as reachable from the executor's host. Probed "
+        + "at execution start : when reachable, live task-trace "
+        + "streaming to the WebConsole is enabled (SSE) ; when not, "
+        + "streaming is skipped and traces still go to the "
+        + "metadatastore. Mind cross-host installs : ``localhost`` "
+        + "only holds when the WebConsole runs on the same host as "
+        + "the executor.",
+    ),
+    (
+        "RP_METADATASTORE_URL",
+        Config.get_metadatastore_url,
+        "metadata store connection string ; where the executor writes "
+        + "execution records, task records and task-traces. "
+        + "``sqlite:///`` form is a local (non-S3) filesystem path "
+        + "only, ``postgresql://`` form is a network database. When "
+        + "unset, defaults to a ``sqlite:///`` file under "
+        + "RP_ASSETS_CACHE. Mind cross-host installs : the WebConsole "
+        + "only reports on what the executor wrote when both point "
+        + "to the same store.",
+    ),
+]
+
+
+################################################################
+
+
+################################################################
+#                   WEBCONSOLE_CONFIG_ENTRIES                  #
+################################################################
+# entries expose it to the ``webconsole config`` read-only
+# action.
+# Mind dual-use "RP_*" env vars and describe below for its
+# specific role in WebConsole usage only.
+
+
+WEBCONSOLE_CONFIG_ENTRIES: list[tuple[str, Callable[[], Any], str]] = [
+    (
+        "RP_ASSETS_CACHE",
+        Config.get_assets_cache_root,
+        "local path or ``s3://`` URI (bucket created if missing) ; "
+        + "- parents the default ``sqlite:///`` metadatastore location, "
+        + "hence only local (non-S3) filesystem are supported if the "
+        + "database (change default via ``RP_WEB_SERVER_URL``) is SQlite. "
+        + "- also parents the default server logs (you have the "
+        + "possibility to change the default separately via "
+        + "``RP_WEB_SERVER_LOGS``, as described below)",
+    ),
+    (
+        "RP_WEB_SERVER_LOGS",
+        Config.get_web_server_logs_root,
+        "web server logs root ; local path or ``s3://`` URI accepted. "
+        + "If unset, default to a subdir of ``RP_ASSETS_CACHE``",
+    ),
+    (
+        "RP_WEB_SERVER_PORT",
+        Config.get_web_server_port,
+        "web server port ; ignored when ``RP_WEB_SERVER_URL`` is set.",
+    ),
+    (
+        "RP_WEB_SERVER_URL",
+        Config.get_web_server_url,
+        "web server URL <scheme>://<hostname>:<port> .",
+    ),
+    (
+        "RP_METADATASTORE_URL",
+        Config.get_metadatastore_url,
+        "metadata store connection string ; ``sqlite:///`` form is a local "
+        + "(non-S3) filesystem path only, ``postgresql://`` form is a network "
+        + "database ; when unset, defaults to a ``sqlite:///`` file under "
+        + "RP_ASSETS_CACHE.",
+    ),
+]
+
+
+################################################################

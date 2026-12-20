@@ -6,13 +6,19 @@ CLI daemon design ; rationale and trade-offs
 
 Goal
 ----
-Two entry-points, ``webconsole_start`` and ``webconsole_shutdown``, that behave
-naturally from any interactive terminal:
-  - one instance per terminal (a second start from the same tab is refused)
+A single entry-point, ``webconsole``, with one sub-command per action,
+all of which behave naturally from any interactive terminal:
+  - ``webconsole start``: one instance per terminal
+    (a second start from the same tab is refused)
   - different terminals may each run their own instance, on different ports
   - two terminals may NOT share the same port (the port is a unique resource)
   - closing the terminal automatically terminates the instance it owns
-  - ``webconsole_shutdown`` only affects the instance owned by the calling terminal
+  - ``webconsole shutdown`` only affects the instance owned by the calling terminal
+  - ``webconsole status`` reports on the instance owned by the calling terminal
+  - ``webconsole config`` action resolves and prints the effective executor
+    configuration
+
+Each action provides its own ``--help`` documentation.
 
 
 Daemon strategy ; why single-fork with parent-death monitor, not double-fork
@@ -46,7 +52,7 @@ Several approaches were tried for keying the pid file to the terminal:
     all tabs of the same application share a session. Useless for per-tab identity.
 
   - ``os.getpgrp()`` (process group): each command invocation spawns in its own
-    process group. Two successive ``webconsole_start`` calls from the same tab
+    process group. Two successive ``webconsole start`` calls from the same tab
     produce different pgrp values => different pid files => singleton guard never
     fires. Does not work.
 
@@ -81,20 +87,26 @@ pid files tracking the same fact would be redundant and error-prone.
 Pid file format
 ---------------
 Each pid file contains a single line: ``{pid}:{port}``.
-This lets ``webconsole_shutdown_cli`` recover both the PID to signal and the port
-to report in the confirmation message, without needing a separate lookup.
+This lets the ``shutdown`` and ``status`` actions recover both the PID to signal
+and the port to report in the confirmation message, without needing a separate
+lookup.
 """
 
+import argparse
 import atexit
+import json
 import os
+import signal
 import socket
 import sys
 import threading
 import time
 import traceback
+from typing import Any
 
+from ...__version__ import __version__
 from ...utils.s3_utils import S3TextStream, is_s3_path
-from ..config import Config
+from ..config import WEBCONSOLE_CONFIG_ENTRIES, Config
 
 
 def _pid_file():
@@ -186,96 +198,355 @@ def _daemonize(port):
         _main.webconsole_shutdown()
 
 
-def webconsole_start_cli():
-    import argparse
+################################################################
+#              WebConsole configuration entries                #
+################################################################
+# The WebConsole has no dedicated config file ; its configuration is
+# entirely environment-driven (see dag_engine.config.Config).
+
+
+def _config_report() -> list[dict]:
+    """Resolve every WebConsole configuration entry.
+
+    Each entry dict holds the RP_* environment variable name, its source
+    ('env' when set in the environment, 'default' otherwise), the resolved
+    value and a short description.
+
+    Resolution errors (e.g. NotSupportedError when RP_ASSETS_CACHE is an
+    S3 URI with no explicit RP_METADATASTORE_URL, or FileNotFoundError for
+    a ``sqlite:///`` parent directory that does not exist) are captured in
+    an 'error' key, not raised, so a single bad entry does not hide the
+    others.
+    """
+    report = []
+    for env_name, getter, description in WEBCONSOLE_CONFIG_ENTRIES:
+        entry: dict[str, Any] = {
+            "name": env_name,
+            "source": "env" if os.environ.get(env_name) is not None else "default",
+            "description": description,
+        }
+        try:
+            entry["value"] = getter()
+        except Exception as e:
+            entry["value"] = None
+            entry["error"] = f"{type(e).__name__}: {e}"
+        report.append(entry)
+    return report
+
+
+def _print_config_report(report: list[dict]) -> None:
+    """Print a configuration report as aligned plain-text entries."""
+    name_width = max(len(entry["name"]) for entry in report)
+    for entry in report:
+        if entry.get("error") is not None:
+            value_str = f"<unavailable ; {entry['error']}>"
+        else:
+            value_str = entry["value"]
+        print(f"{entry['name']:<{name_width}}  [{entry['source']}]  {value_str}")
+        print(f"{'':<{name_width}}    {entry['description']}")
+
+
+def make_parser() -> argparse.ArgumentParser:
+    """Build the ``webconsole`` argument parser.
+
+    One sub-parser per action, each with its own ``--help`` documentation.
+    """
+    import textwrap
 
     parser = argparse.ArgumentParser(
-        prog="webconsole_start",
-        description="Start the retrain-pipelines WebConsole server. "
-        "Daemonizes by default ; the server runs in the background until "
-        "the terminal is closed or webconsole_shutdown is called. "
-        "Use --foreground to run in the foreground.",
+        prog="webconsole",
+        description=(
+            "Manage the retrain-pipelines WebConsole server and its configuration.\n"
+            "\n"
+            "Usage:\n"
+            "  webconsole start [--port N] [--foreground]\n"
+            "  webconsole shutdown\n"
+            "  webconsole status\n"
+            "  webconsole config [NAME] [--json]\n"
+            "\n"
+            "Each action provides its own '--help' documentation.\n"
+            "For example:\n"
+            "  webconsole start --help\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("-p", "--port", type=int, default=None)
     parser.add_argument(
+        "--version",
+        action="version",
+        version=f"retrain-pipelines {__version__}",
+    )
+
+    subparsers = parser.add_subparsers(
+        dest="action",
+        required=True,
+        metavar="{start,shutdown,status,config}",
+    )
+
+    start_parser = subparsers.add_parser(
+        "start",
+        help="start the WebConsole server.",
+        description=(
+            "Start the retrain-pipelines WebConsole server.\n"
+            "\n"
+            "Daemonizes by default ; the server runs in the background until "
+            "the terminal/notebook is closed or 'webconsole shutdown' is called.\n"
+            "Use --foreground to run in the foreground (CLI only).\n"
+            "\n"
+            "Usage:\n"
+            "  webconsole start\n"
+            "  webconsole start --port 5002\n"
+            "  webconsole start --foreground\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    start_parser.add_argument(
+        "-p",
+        "--port",
+        type=int,
+        default=None,
+        help="port to bind the server to " + "(default: RP_WEB_SERVER_PORT env var, else 5001).",
+    )
+    start_parser.add_argument(
         "-f",
         "--foreground",
         dest="foreground",
         action="store_true",
-        help="Run in foreground (persistent, not a daemon)",
+        help="Run in foreground (persistent, not a daemon ; CLI only)",
     )
-    args = parser.parse_args()
 
-    from . import main as _main
-
-    port = args.port or Config.get_web_server_port()
-
-    pid_file = _pid_file()
-    if os.path.exists(pid_file):
-        with open(pid_file) as f:
-            existing_pid, existing_port = f.read().strip().split(":")
-        try:
-            os.kill(int(existing_pid), 0)
-            print(
-                f"\N{CROSS MARK} An instance of the WebConsole is already "
-                f"running on this terminal (on port {existing_port})."
-            )
-            return
-        except ProcessLookupError:
-            os.unlink(pid_file)
-
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
-        _s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if _s.connect_ex(("127.0.0.1", port)) == 0:
-            print(
-                f"\N{CROSS MARK} Can't start a WebConsole instance on port "
-                f"{port}, it is not available."
-            )
-            return
-
-    if args.foreground:
-        with open(pid_file, "w") as f:
-            f.write(f"{os.getpid()}:{port}")
-        atexit.register(lambda: os.unlink(pid_file) if os.path.exists(pid_file) else None)
-        _main.webconsole_start(port=port)
-        print(f"\N{WHITE HEAVY CHECK MARK} WebConsole successfully started on port {port}.")
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            _main.webconsole_shutdown()
-    else:
-        print(f"\N{WHITE HEAVY CHECK MARK} WebConsole successfully started on port {port}.")
-        print(f"   daemon logs: {_daemon_log_target(port)}")
-        _daemonize(port)
-
-
-def webconsole_shutdown_cli():
-    import argparse
-    import signal
-
-    parser = argparse.ArgumentParser(
-        prog="webconsole_shutdown",
-        description="Shut down the WebConsole instance started from this terminal.",
+    subparsers.add_parser(
+        "shutdown",
+        help="shut down the WebConsole instance started from this terminal.",
+        description=(
+            "Shut down the WebConsole instance started from this terminal.\n"
+            "\n"
+            "Usage:\n"
+            "  webconsole shutdown\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.parse_args()
 
-    pid_file = _pid_file()
+    subparsers.add_parser(
+        "status",
+        help="report on the WebConsole instance owned by this terminal.",
+        description=(
+            "Report on the WebConsole instance owned by this terminal.\n"
+            "\n"
+            "Reads the terminal's pid file and probes the reported port.\n"
+            "\n"
+            "Usage:\n"
+            "  webconsole status\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
 
-    if not os.path.exists(pid_file):
-        print("\N{WARNING SIGN} No WebConsole instance running from this terminal.")
+    # bullet list generated from WEBCONSOLE_CONFIG_ENTRIES
+    # (single source of truth)
+    config_bullets = "\n".join(
+        textwrap.fill(
+            f"- {env_name} : {entry_description}",
+            width=76,
+            initial_indent="  ",
+            subsequent_indent="    ",
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+        for env_name, _getter, entry_description in WEBCONSOLE_CONFIG_ENTRIES
+    )
+
+    config_parser = subparsers.add_parser(
+        "config",
+        help="print the effective WebConsole configuration.",
+        description=(
+            "Print the effective WebConsole configuration.\n"
+            "\n"
+            "Each entry shows the RP_* environment variable name, its source "
+            "('env' when set in the environment, 'default' otherwise) and the "
+            "resolved value.\n"
+            "\n"
+            "Usage:\n"
+            "  webconsole config\n"
+            "  webconsole config RP_METADATASTORE_URL\n"
+            "  webconsole config --json\n"
+            "\n"
+            "Configuration entries :\n"
+            f"{config_bullets}\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    config_parser.add_argument(
+        "name",
+        nargs="?",
+        default=None,
+        help="optional RP_* environment variable name ; " + "prints that single entry only.",
+    )
+    config_parser.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        help="output the configuration as JSON.",
+    )
+
+    return parser
+
+
+def run_action(args, ns: dict | None = None) -> None:
+    """Dispatch parsed args to the matching WebConsole operation.
+
+    ns is the notebook namespace when invoked from the ``%%webconsole``
+    cell magic ; the start, shutdown and status operations then act on
+    the in-process WebConsole instead of the terminal-owned daemon.
+    The ``config`` operation is environment-driven and identical in both.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        parsed arguments, as returned by make_parser().parse_args().
+    ns : dict, optional
+        notebook namespace (IPython user_ns) ; None when called from
+        the ``webconsole`` CLI entry-point.
+    """
+    if args.action == "start":
+        # local import : web_console.main pulls in uvicorn and FastHTML ;
+        # keep them out of this module's import-time dependencies
+        from . import main as _main
+
+        if ns is not None:
+            # notebook context : the server lives in the kernel process ;
+            # the terminal-owned pid file / daemon machinery does not apply
+            # (--foreground is a no-op there)
+            _main.webconsole_start(port=args.port)
+            return
+
+        port = args.port or Config.get_web_server_port()
+
+        pid_file = _pid_file()
+        if os.path.exists(pid_file):
+            with open(pid_file) as f:
+                existing_pid, existing_port = f.read().strip().split(":")
+            try:
+                os.kill(int(existing_pid), 0)
+                print(
+                    f"\N{CROSS MARK} An instance of the WebConsole is already "
+                    f"running on this terminal (on port {existing_port})."
+                )
+                return
+            except ProcessLookupError:
+                os.unlink(pid_file)
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
+            _s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if _s.connect_ex(("127.0.0.1", port)) == 0:
+                print(
+                    f"\N{CROSS MARK} Can't start a WebConsole instance on port "
+                    f"{port}, it is not available."
+                )
+                return
+
+        if args.foreground:
+            with open(pid_file, "w") as f:
+                f.write(f"{os.getpid()}:{port}")
+            atexit.register(lambda: os.unlink(pid_file) if os.path.exists(pid_file) else None)
+            _main.webconsole_start(port=port)
+            print(f"\N{WHITE HEAVY CHECK MARK} WebConsole successfully started on port {port}.")
+            try:
+                while True:
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                _main.webconsole_shutdown()
+        else:
+            print(f"\N{WHITE HEAVY CHECK MARK} WebConsole successfully started on port {port}.")
+            print(f"   daemon logs: {_daemon_log_target(port)}")
+            _daemonize(port)
         return
 
-    with open(pid_file) as f:
-        pid, port = f.read().strip().split(":")
+    if args.action == "shutdown":
+        if ns is not None:
+            # notebook context : shut down the in-process server
+            from . import main as _main
 
-    try:
-        os.kill(int(pid), signal.SIGTERM)
-        print(f"\N{WHITE HEAVY CHECK MARK} WebConsole on port {port} is down.")
-    except ProcessLookupError:
-        print(f"\N{WARNING SIGN} No process found for pid={pid}")
+            _main.webconsole_shutdown()
+            return
 
-    try:
-        os.unlink(pid_file)
-    except FileNotFoundError:
-        pass
+        pid_file = _pid_file()
+
+        if not os.path.exists(pid_file):
+            print("\N{WARNING SIGN} No WebConsole instance running from this terminal.")
+            return
+
+        with open(pid_file) as f:
+            pid, port = f.read().strip().split(":")
+
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+            print(f"\N{WHITE HEAVY CHECK MARK} WebConsole on port {port} is down.")
+        except ProcessLookupError:
+            print(f"\N{WARNING SIGN} No process found for pid={pid}")
+
+        try:
+            os.unlink(pid_file)
+        except FileNotFoundError:
+            pass
+        return
+
+    if args.action == "status":
+        if ns is not None:
+            # notebook context : report on the in-process server
+            from . import main as _main
+
+            if _main._process_has_server:
+                print(
+                    "\N{WHITE HEAVY CHECK MARK} WebConsole running in this kernel "
+                    + f"on port {_main._running_port}."
+                )
+            else:
+                print("\N{WARNING SIGN} No WebConsole running in this kernel.")
+            return
+
+        pid_file = _pid_file()
+
+        if not os.path.exists(pid_file):
+            print("\N{WARNING SIGN} No WebConsole instance running from this terminal.")
+            return
+
+        with open(pid_file) as f:
+            pid, port = f.read().strip().split(":")
+
+        try:
+            os.kill(int(pid), 0)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
+                serving = _s.connect_ex(("127.0.0.1", int(port))) == 0
+            print(
+                "\N{WHITE HEAVY CHECK MARK} WebConsole running on this terminal "
+                + f"(pid={pid}, port={port}"
+                + (", serving)." if serving else ", port not reachable yet).")
+            )
+        except ProcessLookupError:
+            print(
+                "\N{WARNING SIGN} Stale WebConsole pid file on this terminal "
+                + f"(pid={pid} not found) ; run 'webconsole shutdown' to clean it up."
+            )
+        return
+
+    if args.action == "config":
+        report = _config_report()
+        if args.name is not None:
+            valid_names = [entry["name"] for entry in report]
+            report = [entry for entry in report if entry["name"] == args.name]
+            if not report:
+                print(
+                    f"\N{CROSS MARK} Unknown configuration entry: {args.name}. "
+                    + f"Valid entries: {', '.join(valid_names)}."
+                )
+                return
+        if args.json_output:
+            print(json.dumps(report, indent=2))
+        else:
+            _print_config_report(report)
+        return
+
+
+def cli_utility() -> None:
+    """Entry-point for the ``webconsole`` console script."""
+    args = make_parser().parse_args(sys.argv[1:])
+    run_action(args, ns=None)

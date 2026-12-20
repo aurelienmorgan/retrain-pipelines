@@ -2,18 +2,25 @@
 Importable Jupyter line magic: %retrain_pipelines.
 
 Usage in a notebook:
-    %load_ext retrain_magic
+    %load_ext retrain_pipelines.load_magics
 
-    %retrain_pipelines filefullname start --exec-params params
-    %retrain_pipelines /path/to/file start --exec-params params
-    %retrain_pipelines filefullname restart checkpoint_name --exec-params params
-    %retrain_pipelines /path/to/file restart checkpoint_name --exec-params params
+    %retrain_pipelines filefullname start --exec-params params --exec-workers workers
+    %retrain_pipelines /path/to/file start --exec-params params --exec-workers workers
+    %retrain_pipelines filefullname restart checkpoint_name --exec-workers workers
+    %retrain_pipelines /path/to/file restart checkpoint_name --exec-workers workers
+    %retrain_pipelines config [NAME] [--json]
 """
 
 from IPython import get_ipython
 from IPython.core.magic import register_line_magic
 
-from .launcher import make_parser, run_action, validate_path
+from .launcher import (
+    is_config_invocation,
+    make_config_parser,
+    make_parser,
+    run_action,
+    validate_path,
+)
 
 
 def _tokenize(command: str) -> list:
@@ -69,16 +76,40 @@ def resolve_path_str(raw: str, ns: dict) -> str:
 @register_line_magic
 def retrain_pipelines(command: str) -> None:
     """Line magic implementation."""
-    # ###################################################
+    # ####################################################
     # retrieve parameters values from notebook namespace #
     # ##
     ip = get_ipython()
     if ip is None:
-        raise RuntimeError("%retrain_pipelines must be run " + "inside a Jupyter environment.")
+        raise RuntimeError("%retrain_pipelines must be run inside a Jupyter environment.")
 
+    tokens = _tokenize(command)
+    if is_config_invocation(tokens):
+        # 'config' is not pipeline-bound : unlike start/restart/help/render,
+        # it takes no filefullname operand. Dispatch it to its own parser
+        # ahead of make_parser(), whose required filefullname positional
+        # would otherwise swallow the 'config' token.
+        # make_config_parser() itself is fed only what follows that token.
+        try:
+            args = make_config_parser().parse_args(tokens[1:])
+        except SystemExit:
+            # error message already written to stderr at this point
+            return
+        return run_action(args, ns=ip.user_ns)
+
+    # past this point, every action is pipeline-bound and requires a filename
     parser = make_parser()
     try:
-        args = parser.parse_args(_tokenize(command))
+        if (
+            tokens
+            and tokens[0] in ("start", "restart", "help", "render")
+            and (len(tokens) == 1 or tokens[1] not in ("start", "restart", "help", "render"))
+        ):
+            parser.error(
+                f"'{tokens[0]}' must be preceded by the pipeline file : "
+                f"%retrain_pipelines pipeline.py {tokens[0]} ..."
+            )
+        args = parser.parse_args(tokens)
     except SystemExit:
         # error message already written to stderr at this point
         return
@@ -89,15 +120,3 @@ def retrain_pipelines(command: str) -> None:
         return run_action(args, ns=ns, filefullname=None)
     filefullname = validate_path(resolve_path_str(args.filefullname, ns))
     return run_action(args, ns=ns, filefullname=filefullname)
-
-
-def load_ipython_extension(ipython):
-    """Load the magic in a notebook.
-
-    Any module file that define a function
-    named `load_ipython_extension`
-    can be loaded via `%load_ext module.path`
-    or be configured to be autoloaded
-    by IPython at startup time.
-    """
-    ipython.register_magic_function(retrain_pipelines, magic_kind="line")
