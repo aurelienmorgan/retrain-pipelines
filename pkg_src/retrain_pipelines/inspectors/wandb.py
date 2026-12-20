@@ -183,8 +183,7 @@ def explore_source_code(root: str = ".", pipeline_name: str | None = None, exec_
 
     wandb_filter_run_id = train_model_task.get_exit_context()["wandb_filter_run_id"]
     if exec_id != wandb_filter_run_id:
-        # case "Metaflow flow run was resumed
-        #       from aposterior step"
+        # case "execution was resumed from a posterior step"
         execution = Execution.get_by_id(wandb_filter_run_id)
         train_model_task = execution.get_tasks_with_name("train_model")[0]
     ##########################
@@ -205,7 +204,7 @@ def explore_source_code(root: str = ".", pipeline_name: str | None = None, exec_
     try:
         os.environ["WANDB_DIR"] = Config.get_assets_cache_root()
         # Make sure to have the `WANDB_API_KEY`
-        # environement variable set adequately.
+        # environment variable set adequately.
         # It can be through a `secret`.
         _ = wandb.login(host="https://api.wandb.ai")
         api = wandb.Api()
