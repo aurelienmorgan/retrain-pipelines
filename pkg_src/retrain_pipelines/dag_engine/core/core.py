@@ -884,11 +884,14 @@ class DAG(BaseModel):
             # Get the calling frame (3 levels up)
             frame = inspect.currentframe()
             caller_frame = frame.f_back.f_back.f_back
-            if (
-                os.path.basename(caller_frame.f_code.co_filename).split(".")[-2]
-                != "retraining_pipeline"
-            ):
-                pipeline_name = os.path.basename(caller_frame.f_code.co_filename).split(".")[-2]
+            caller_qualified_name_list = os.path.basename(caller_frame.f_code.co_filename).split(
+                "."
+            )
+            if ["<stdin>"] == caller_qualified_name_list:
+                # case "called from interactive python shell"
+                pipeline_name = os.path.basename(os.getcwd())
+            elif caller_qualified_name_list[-2] != "retraining_pipeline":
+                pipeline_name = caller_qualified_name_list[-2]
             else:
                 pipeline_name = os.path.basename(os.path.dirname(caller_frame.f_code.co_filename))
         else:

@@ -2525,6 +2525,57 @@ class TestDagInit:
         finally:
             _dag_execution_context_var.reset(token)
 
+    def test_init_non_notebook_interactive_shell_uses_cwd(
+        self, isolated_db, isolated_dao, artifacts_store_root
+    ):
+        """non-notebook path ; caller filename is '<stdin>' => cwd basename.
+
+        First branch of the non-notebook caller-filename dispatch, with the
+        tests ordered to mirror the dispatch itself: this one covers the
+        interactive-python-shell outcome, while the two following tests cover
+        the dispatch's remaining outcomes (a plain caller file, and a caller
+        file named after the package).
+
+        The dispatch resolves the pipeline name from the live call stack, so
+        the only mock-free way to drive it is to make the stack genuinely
+        carry the '<stdin>' filename: the init() call is nested three exec()
+        levels deep, each compiled with filename '<stdin>', so the frames
+        walked up from init() are exactly those of a genuine interactive
+        shell invocation. in_notebook() is left untouched (it evaluates False
+        under pytest), making this the dispatch's only fully mock-free test.
+        """
+        d_init = self._make_dag()
+        dao = isolated_dao
+        ec = DagExecutionContext({"exec_id": None})
+        token = _dag_execution_context_var.set(ec)
+        try:
+            inner_ns = {"d_init": d_init}
+            middle_ns = {
+                "inner_src": "d_init.init()",
+                "inner_ns": inner_ns,
+            }
+            outer_ns = {
+                "middle_src": (
+                    "exec(compile(inner_src, '<stdin>', 'exec'), inner_ns)\n"
+                ),
+                "middle_ns": middle_ns,
+            }
+            exec(
+                compile(
+                    "exec(compile(middle_src, '<stdin>', 'exec'), middle_ns)\n",
+                    "<stdin>",
+                    "exec",
+                ),
+                outer_ns,
+            )
+            exec_id = ec._params["exec_id"]
+            assert exec_id is not None
+            execution = dao.get_execution(exec_id)
+            # pipeline_name is the cwd basename, resolved at the same cwd as init().
+            assert execution.name == os.path.basename(os.getcwd())
+        finally:
+            _dag_execution_context_var.reset(token)
+
     def test_init_non_notebook_path_uses_caller_filename(
         self, isolated_db, isolated_dao, artifacts_store_root
     ):
