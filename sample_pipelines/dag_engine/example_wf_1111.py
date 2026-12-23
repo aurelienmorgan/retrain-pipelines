@@ -36,7 +36,9 @@ def start():
 
 @parallel_task
 def outer_parallel(payload: TaskPayload):
-    """For each input x, produce a list for inner parallelism.
+    """For input x, produce a list for inner parallelism.
+
+    (x being item of position ``rank`` in the preceding iterator)
     Given payload["start"] = x, returns [x * 10, x * 10 + 1]."""
 
     # Do whatever you want
@@ -51,7 +53,7 @@ def outer_parallel(payload: TaskPayload):
 
 @parallel_task
 def inner_parallel1(payload: TaskPayload):
-    """For each input, returns a list containing
+    """For input y, returns a list containing
     the result of doubling that value,
     repeated in a 2D list."""
     # Since the herein task only has 1 direct parent =>
@@ -85,7 +87,7 @@ def merge_inner1(payload: TaskPayload):
 
 @parallel_task
 def inner_parallel2(payload: TaskPayload):
-    """For each input, returns a list containing
+    """For input z, returns a list containing
     the result of doubling that value,
     repeated in a 2D list."""
 

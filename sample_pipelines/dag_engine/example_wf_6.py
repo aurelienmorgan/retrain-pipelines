@@ -18,12 +18,12 @@ def start():
 
 
 @task
-def snake_head_A1(_):
+def snake_head_A1():
     return "A1"
 
 
 @task
-def snake_head_A2(_):
+def snake_head_A2():
     return "A2"
 
 

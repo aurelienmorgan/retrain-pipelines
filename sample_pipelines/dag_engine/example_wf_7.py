@@ -63,17 +63,17 @@ def parallel(payload: TaskPayload):
 # ----
 
 
-def add_context_entry(task_name: str, rank: List[int], task_id: int, entry: str):
+def add_context_entry(
+    entry_name: str, rank: List[int], entry_value: str
+) -> None:
     """Convenience method to add to DAG execution context
 
-    from inner split-line/taskgroup.
+    from inner split-lines.
     """
-    if not ctx.added_entry:
-        ctx.added_entry = {}
-    if task_name not in ctx.added_entry:
-        ctx.added_entry[task_name] = {}
+    if not getattr(ctx, entry_name):
+        setattr(ctx, entry_name, {})
 
-    ctx.added_entry[task_name][str(rank)] = {"task_id": task_id, "entry_value": entry}
+    getattr(ctx, entry_name)[str(rank)] = entry_value
 
 
 @task
@@ -97,16 +97,14 @@ def snake_head_A1(payload: TaskPayload, task_id: int, rank: List[int]) -> List[i
     from datetime import datetime, timezone
 
     add_context_entry(
-        task_name=inspect.currentframe().f_code.co_name,
+        entry_name="entry_" + inspect.currentframe().f_code.co_name,
         rank=rank,
-        task_id=task_id,
-        entry=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        entry_value= str(task_id) + " - " + \
+                     str(datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
     )
     ################################
 
-    result = payload * 1  # force value
-
-    return result
+    return payload
 
 
 @task(ui_css=UiCss(background="#ffee00"))
@@ -191,7 +189,7 @@ def end(payload: TaskPayload):
 
 @dag(ui_css=UiCss(background="#ff7b00"))
 def retrain_pipeline():
-    """Taskgroup inside a sub-DAG."""
+    """Taskgroup inside a sub-DAG, with custom styling."""
     # Compose the DAG using operator overloading (>>)
     return start >> parallel >> snake_heads_A >> join_snake_heads >> merge >> end
 

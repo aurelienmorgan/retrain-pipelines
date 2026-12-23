@@ -15,26 +15,47 @@ Follow us on <b>Hugging&nbsp;Face</b>&nbsp;!&nbsp;[![GitHub Stars](https://img.s
 
 <b>retrain-pipelines</b> simplifies the creation and management of machine learning retraining pipelines. 
 The package is designed to remove the complexity of building end-to-end ML retraining pipelines, allowing users to focus on their data and model-architecture. 
-With pre-built, highly adaptable pipeline examples that work out of the box, users can easily integrate their own data and begin retraining models with minimal-to-no setup. 
 
 
 ## Getting Started
 
-You can trigger a <b>retrain-pipelines</b> launch from many different places.
+You can trigger a <b>retrain-pipelines</b> execution from many different places.
 
 <a href="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/local_launcher.gif" target="_blank"><img width="700" alt="internal DAG engine | local launcher" src="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/local_launcher.gif" /></a>
 
-You can launch a local instance of the <b>WebConsole</b>  from the cli&nbsp;:
+Likewise, you can launch a local instance of the <b>WebConsole</b> from, e.g., the CLI&nbsp;:
 ```bash
 pip install retrain-pipelines[local]
-webconsole_start
+webconsole start
 ```
 
-<a href="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/WebConsole.png" target="_blank"><img width="200" alt="WebConsole Home page | executions list" src="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/WebConsole.png" /></a> | <a href="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/dag__example_wf_7.png" target="_blank"><img width="75" alt="DAG rendering | example_wf_7" src="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/dag__example_wf_7.png" /></a> | <a href="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/gantt__example_wf_11.png" target="_blank"><img width="90" alt="Gantt Chart | execution timeline | example_wf_11" src="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/gantt__example_wf_11.png" /></a>
+<a href="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/WebConsole.png" target="_blank"><img width="200" alt="WebConsole Home page | executions list" src="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/WebConsole.png" /></a> | <a href="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/dag__example_wf_7.png" target="_blank"><img width="75" alt="DAG rendering | example_wf_7" src="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/dag__example_wf_7.png" /></a> | <a href="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/gantt__example_wf_11.png" target="_blank"><img width="90" alt="Gantt Chart | execution timeline | example_wf_11" src="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/gantt__example_wf_11.png" /></a> | <a href="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/sub-DAG_code.png" target="_blank"><img width="85" alt="pipeline python code | parallel sub-DAG | chaining tasks" src="https://raw.githubusercontent.com/aurelienmorgan/retrain-pipelines/refs/heads/master/.github/assets/sub-DAG_code.png" /></a>
+
 
 <hr />
 
-### Key features of retrain-pipelines include&nbsp;:
+
+> [!NOTE]
+> Run the step-by-step starter notebook, right now&nbsp;! <a href="https://colab.research.google.com/github/aurelienmorgan/retrain-pipelines/blob/master/sample_pipelines/dag_engine/DAG-engine.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open the retrain-pipelines starter notebook In Google Colab"></a>
+>
+> Take <code>retrain-pipelines</code> for a spin&nbsp;!  Wait no further and play for yourself with its <b>internal DAG-Engine</b>, its associated embedded <b>WebConbsole</b>, and/or its <b>SDK</b>.
+
+
+<hr />
+
+
+<code>retrain-pipelines</code> also ships pre-built, highly adaptable pipeline examples that work out of the box. Users can easily integrate their own data and begin retraining models with minimal-to-no setup.
+
+
+<center><a href="https://hf.co/retrain-pipelines" target="_blank"><img src="https://github.com/user-attachments/assets/d34a9f58-309f-4c1f-9cd1-f576a56c3b24" alt="Hugging Face Hub integration" width="40%"/><br />
+https://hf.co/retrain-pipelines</a></center> <= learn more&nbsp;!
+
+
+<hr />
+
+
+<details>
+  <summary><h3>Key features of retrain-pipelines</h3>&nbsp;🔽</summary>
 - **Model version blessing**: Automatically compare the performance of retrained models against previous best versions to ensure only superior models are deployed.
 - **Infrastructure validation**: Each retraining pipeline includes inference pipeline packaging, local Docker container deployment, and request/response validation to ensure that models are production-ready.
 - **Comprehensive documentation**: Every retraining pipeline is fully documented with sections covering Exploratory Data Analysis (EDA), hyperparameter tuning, retraining steps, model performance metrics, and key commands for retrieving training artifacts. 
@@ -42,7 +63,11 @@ webconsole_start
 
 In essence, <b>retrain-pipelines</b> offers a seamless solution: "Come with your data and it works" with the added benefit of flexibility for more advanced users to adjust and extend pipelines as needed.
 
-### Customizability & Adaptability
+</details>
+
+
+<details>
+  <summary><h3  id="customizability--adaptability">Customizability & Adaptability</h3>&nbsp;🔽</summary>
 <b>retrain-pipelines</b> offers a high degree of flexibility, allowing users to tailor the pre-shipped pipelines to their specific needs:
 - **Custom Preprocessing Functions**&nbsp;: Users can provide their own Python functions for custom data preprocessing. For example, some built-in pipelines for tabular data allow optional bucketization of numerical features by name, but you can easily modify or extend these preprocessing steps to suit your dataset and feature requirements.
 - **Custom Pipeline Card Generation**&nbsp;: You can specify custom Python functions to generate pipeline cards, such as including specific performance charts or metrics relevant to your use case.
@@ -50,12 +75,11 @@ In essence, <b>retrain-pipelines</b> offers a seamless solution: "Come with your
 
 <b>retrain-pipelines</b> doesn't just streamline the retraining process, it empowers teams to innovate faster, iterate smarter, and deploy more robust models with confidence. Whether you're looking for an out-of-the-box solution or a highly customizable pipeline, <b>retrain-pipelines</b> is your ultimate companion for continuous model improvement.
 
-
-<center><a href="https://hf.co/retrain-pipelines" target="_blank"><img src="https://github.com/user-attachments/assets/d34a9f58-309f-4c1f-9cd1-f576a56c3b24" width="40%"/><br />
-https://hf.co/retrain-pipelines</a></center>
+</details>
 
 
-## Sample pipelines
+<details>
+  <summary><h2>Sample pipelines</h2>&nbsp;🔽</summary>
 
 the <b>retrain-pipelines</b> package comes with off-the-shelf Machine Learning retraining pipelines. Find them at <code><a href="https://github.com/aurelienmorgan/retrain-pipelines/tree/master/sample_pipelines" target="_blank">/sample_pipelines</a></code>. For instance&nbsp;:
 
@@ -69,7 +93,11 @@ the <b>retrain-pipelines</b> package comes with off-the-shelf Machine Learning r
 You can simply give one of those your data and it just runs. The only manual change you need to do is regarding the endpoint request &amp; serving signatures, since it is purposely hard-coded.<br />
 <small>Indeed, the <code>infra_validator</code> step is here to ensure that <u>your inference pipeline</u> (the one you're working on building a continuous-retraining automation for) keeps adhering to the schema expected by consumers of the inference endpoint. So, if you break the format of the required input raw data, you need to create a somehow new retraining pipeline and assign it a new unique name. This is to ensure that any interface disruption between the inference endpoint and its consumer(s) is intentional.</small>
 
-## some important markers
+</details>
+
+
+<details>
+  <summary><h2>some important markers</h2>&nbsp;🔽</summary>
 
 One of the things that make <b>retrain-pipelines</b> stand is its focus on strong MLOps fundamentals.
 
@@ -136,9 +164,7 @@ TensorBoard, PyTorch Profiler, Weights and Biases, Hugging Face. <b>retrain-pipe
 
   <details>
   <summary>illustration with <code>WandB</code> in the <code>LightGBM_hp_cv_WandB</code> sample pipeline&nbsp;🔽</summary>
-  In the example of the <code>LightGBM_hp_cv_WandB</code> sample pipeline for instance, you can find information on how to view details on logging performed during the different <code>training_job</code> tasks of a given execution. Follow the guidance from the below video&nbsp;:<br />
-
-  [wandb_integration.webm](https://github.com/user-attachments/assets/730bc695-0768-484b-8e6e-2dbf0db08d68)
+  In the example of the <code>LightGBM_hp_cv_WandB</code> sample pipeline for instance, you can find information on how to view details on logging performed during the different <code>training_job</code> tasks of a given execution. In the WebConsole, open the execution page, then go to <code>Pipeline Card</code> / <code>Training Execution</code> / <code>Hyperparameters tuning</code>, then in the section header, hover the ℹ️ tooltip and click the WandB link to your project page there.
   </details>
   <hr width=60% />
 </details>
@@ -161,24 +187,31 @@ TensorBoard, PyTorch Profiler, Weights and Biases, Hugging Face. <b>retrain-pipe
   cd sample_pipelines/LightGBM_hp_cv_WandB/
   ```
   ```python
-  from retraining_pipeline import LightGbmHpCvWandbFlow
+  from retraining_pipeline import retrain_pipeline
 
-  LightGbmHpCvWandbFlow.copy_default_preprocess_module(".", exists_ok=True)
-  LightGbmHpCvWandbFlow.copy_default_pipeline_card_module(".", exists_ok=True)
-  LightGbmHpCvWandbFlow.copy_default_pipeline_card_html_template(".", exists_ok=True)
+  retrain_pipeline.copy_default_preprocess_module(".", exists_ok=True)
+  retrain_pipeline.copy_default_pipeline_card_module(".", exists_ok=True)
+  retrain_pipeline.copy_default_pipeline_card_html_template(".", exists_ok=True)
   ```
   Once you updated any of them, you can launch a <b>retrain-pipelines</b> execution so it uses those :
   ```python
+  params = {
+      "pipeline_card_artifacts_path": ".",
+      "preprocess_artifacts_path": "."
+  }
   %retrain_pipelines retraining_pipeline.py start \
-    --pipeline_card_artifacts_path "." \
-    --preprocess_artifacts_path "."
+    --exec-params params
   ```
   </details>
   <hr width=60% />
 </details>
 
+</details>
 
-## retrain-pipelines inspectors
+
+
+<details>
+  <summary><h2>retrain-pipelines inspectors</h2>&nbsp;🔽</summary>
 
 Inspectors are convenience methods that abstract away some of the logic to get access to artifacts logged during <b>retrain-pipelines</b> runs.
 
@@ -190,9 +223,9 @@ For instance&nbsp;:
     With this convenience method, programmatically open a <code>pipeline_card</code> without the need to browse and click a ML-framework UI&nbsp;:<br />
 
   ```python
-  from retrain_pipelines.inspectors import browse_local_pipeline_card
+  from retrain_pipelines.inspectors import open_pipeline_card_file
   
-  browse_local_pipeline_card(execution_name)
+  open_pipeline_card_file(pipeline_name)
   ```
   This opens the <code>pipeline_card</code> in a web-browser tab, so you don't have to look for it.
   It's ideal for quick ideation during the drafting phase&nbsp;:
@@ -206,17 +239,17 @@ For instance&nbsp;:
     With this convenience method, programmatically access the versioned source code that was used for a particular <b>retrain-pipelines</b> run. This comes together with the <b>WandB integration</b>&nbsp;:<br />
 
   ```python
-  from retrain_pipelines.inspectors import get_execution_source_code
+  from retrain_pipelines.inspectors.wandb import get_execution_source_code
   
-  for source_code_artifact in get_execution_source_code(execution_id=<your_execution_id>):
+  for source_code_artifact in get_execution_source_code(exec_id=<your_execution_id>):
     print(f" - {source_code_artifact.name} {source_code_artifact.url}")
   ```
   You can even have those artifacts downloaded on the go&nbsp;:
 
   ```python
-  from retrain_pipelines.inspectors import explore_source_code
+  from retrain_pipelines.inspectors.wandb import explore_source_code
   # download and open file explorer
-  explore_source_code(execution_id=<your_execution_id>)
+  explore_source_code(exec_id=<your_execution_id)
   ```
   <hr width=60% />
   </details>
@@ -242,6 +275,11 @@ For instance&nbsp;:
     and more.
   </li>
 </ul>
+
+</details>
+
+
+<br />
 
 # build from source
     python -m build --verbose pkg_src

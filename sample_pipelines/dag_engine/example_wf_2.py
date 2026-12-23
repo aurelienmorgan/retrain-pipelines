@@ -73,7 +73,7 @@ def end(payload: TaskPayload):
 
 @dag(ui_css={"background": "#ffffff"})
 def retrain_pipeline():
-    """Simple taskgroup."""
+    """taskgroup and exit payload."""
     # Compose the DAG using operator overloading (>>)
     return start >> snake_heads >> join_snake_heads >> end
 
@@ -93,6 +93,7 @@ if __name__ == "__main__":
         f"execution {context_dump['exec_id']} - "
         + f"{context_dump['pipeline_name']} - final result : {final_result}"
     )
+
     import json
 
     print("context_dump : " + json.dumps(context_dump, indent=4))

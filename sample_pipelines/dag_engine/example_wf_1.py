@@ -37,6 +37,8 @@ def start():
 @parallel_task
 def outer_parallel(payload: TaskPayload):
     """For each input x, produce a list for inner parallelism.
+
+    (x being item of position ``rank`` in the preceding iterator)
     Given payload["start"] = x, returns [x * 10, x * 10 + 1]."""
 
     # Do whatever you want
@@ -51,7 +53,7 @@ def outer_parallel(payload: TaskPayload):
 
 @parallel_task
 def inner_parallel(payload: TaskPayload):
-    """For each input, returns a list containing
+    """For input y, returns a list containing
     the result of doubling that value,
     repeated in a 2D list."""
     # Since the herein task only has 1 direct parent =>
@@ -95,7 +97,7 @@ def end(payload: TaskPayload):
 
 @dag(ui_css=UiCss(background="#7b9c3b"))
 def retrain_pipeline():
-    """1-level deep nested sub-DAGing."""
+    """Nested Parallelism and Merging."""
     # Compose the DAG using operator overloading (>>)
     return (
         start >> outer_parallel >> inner_parallel >> merge_inner >> merge_outer >> end

@@ -121,7 +121,7 @@ def end(payload: TaskPayload):
 
 @dag
 def retrain_pipeline():
-    """1-level deep nested taskgroups."""
+    """1-level deep nested taskgroups and exit context."""
     # Compose the DAG using operator overloading (>>)
     return start >> snake_heads_A >> join_snake_heads >> end
 

@@ -1,7 +1,7 @@
 import os
 import logging
 
-from retrain_pipelines.dag_engine.core import TaskPayload, task, taskgroup, dag, UiCss
+from retrain_pipelines.dag_engine.core import TaskPayload, task, taskgroup, dag, UiCss, ctx
 from retrain_pipelines.dag_engine.runtime import execute
 from retrain_pipelines.dag_engine.renderer import render_svg
 
@@ -15,24 +15,24 @@ def start():
     import time
 
     time.sleep(3)  ### DEBUG - DELETE ###
-    return
+    return "dummy str"
 
 
 @task
-def inline1(payload: TaskPayload):
+def inline1():
     """A simple task, gets executed inline."""
-    input = payload["start"]
 
     # Do whatever you want
 
-    return input
+    return "another dummy str"
 
 
 # ----
 
 
 @task
-def snake_head_A(_):
+def snake_head_A():
+    ctx.entry_A = "A"
     return "A"
 
 
@@ -40,12 +40,13 @@ def snake_head_A(_):
 
 
 @task
-def snake_head_AAA1(_):
+def snake_head_AAA1():
+    ctx.entry_AAA1 = "AAA1"
     return "AAA1"
 
 
 @task
-def snake_head_AAA2(_):
+def snake_head_AAA2():
     return "AAA2"
 
 
@@ -63,22 +64,23 @@ def snake_heads_AAA():
 
 
 @task
-def snake_head_AA1(_):
+def snake_head_AA1():
+    ctx.entry_AA1 = "AA1"
     return "AA1"
 
 
 @task
-def snake_head_AA2(_):
+def snake_head_AA2():
     return "AA2"
 
 
 @task
-def snake_head_AA3(_):
+def snake_head_AA3():
     return "AA3"
 
 
 @task
-def snake_head_AA4(_):
+def snake_head_AA4():
     return "AA4"
 
 

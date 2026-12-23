@@ -2,15 +2,19 @@
 # example workflows
 <b><a href="https://github.com/aurelienmorgan/retrain-pipelines/tree/master/sample_pipelines/dag_engine" target="_blank">starter-kit</a></b>
   - `example_wf` - Simple sub-DAGing with context.
-  - `example_wf_1` - 1-level deep nested sub-DAGing.
-  - `example_wf_2` - Simple taskgroup.
+  - `example_wf_1` - Nested Parallelism and Merging.
+  - `example_wf_2` - Taskgroup and exit payload.
   - `example_wf_3` - 2 taskgroups in series.
-  - `example_wf_4` - 1-level deep nested taskgroups.
+  - `example_wf_4` - 1-level deep nested taskgroups and exit context.
   - `example_wf_5` - 2-levels deep nested taskgroups.
   - `example_wf_6` - 3 taskgroups in series.
-  - `example_wf_7` - Taskgroup inside a sub-DAG.
-  - `example_wf_11` - 1-level deep nested sub-DAGing with an inner taskgroup & inner inline tasks.
-  - `example_wf_111` - 2-levels deep nested sub-DAGing.
+  - `example_wf_7` - Taskgroup inside a sub-DAG, with custom styling.
+  - `example_wf_8` - Variation around deep & nested taskgroups.
+  - `example_wf_10` - Parallelism and Merging with intermediary inline tasks and branch context updates.
+  - `example_wf_11` - Deep nested sub-DAGing with an inner taskgroup & inner inline tasks.
+  - `example_wf_12` - TaskGroup follows sub-DAG.
+  - `example_wf_100` - Simple sample pipeline showcasing params-driven sub-DAGing.
+  - `example_wf_111` - 3-levels deep nested sub-DAGing.
   - `example_wf_1111` - Sub-DAGs in series, inside sub-DAG branches.
 
 &nbsp;

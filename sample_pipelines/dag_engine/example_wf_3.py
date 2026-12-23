@@ -18,7 +18,7 @@ def start():
 
 
 @task
-def snake_head_A1(_):
+def snake_head_A1():
     # Do whatever you want
     print("Do whatever you want - A1")
 
@@ -26,14 +26,14 @@ def snake_head_A1(_):
 
 
 @task
-def snake_head_A2(_):
+def snake_head_A2():
     # Do whatever you want
 
     return "A2"
 
 
 @task
-def snake_head_A3(_):
+def snake_head_A3():
     # Do whatever you want
 
     return "A3"
@@ -172,6 +172,8 @@ def end(payload: TaskPayload):
 @dag(ui_css=UiCss(background="#00ffff"))
 def retrain_pipeline():
     """2 taskgroups in series.
+
+    Below, long docstring for UI demo.
 
     Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.
 
